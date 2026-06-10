@@ -9,7 +9,7 @@ import { validateAccess } from '../permissions/modules/validate-access/validate-
 import { createDefaultAccountability } from '../permissions/utils/create-default-accountability.js';
 import type { FieldNode, FunctionFieldNode, NestedCollectionNode } from '../types/ast.js';
 import { getService } from '../utils/get-service.js';
-import { createErrorTracker, getHeadingsForCsvExport, ImportService } from './import-export.js';
+import { createErrorTracker, getHeadingsForCsvExport, ImportService, reorderCsvHeadings } from './import-export.js';
 import { NotificationsService } from './notifications.js';
 
 const cache: { importCount?: number } = {};
@@ -342,6 +342,58 @@ test('Get the headings for CSV export from the field node tree', () => {
 	];
 
 	expect(res).toEqual(expectedHeadlinesForCsvExport);
+});
+
+describe('reorderCsvHeadings', () => {
+	test('reorders headings to match original field order', () => {
+		const headings = ['id', 'title', 'author.id', 'author.name'];
+		const originalFields = ['title', 'author.name', 'author.id', 'id'];
+		const result = reorderCsvHeadings(headings, originalFields);
+		expect(result).toEqual(['title', 'author.id', 'author.name', 'id']);
+	});
+
+	test('preserves interleaved field/relation order', () => {
+		const headings = ['title', 'status', 'author.id', 'author.name'];
+		const originalFields = ['title', 'author.name', 'author.id', 'status'];
+		const result = reorderCsvHeadings(headings, originalFields);
+		expect(result).toEqual(['title', 'author.id', 'author.name', 'status']);
+	});
+
+	test('returns headings as-is for wildcard fields', () => {
+		const headings = ['id', 'title', 'author.name'];
+		const originalFields = ['*'];
+		const result = reorderCsvHeadings(headings, originalFields);
+		expect(result).toEqual(['id', 'title', 'author.name']);
+	});
+
+	test('returns headings as-is for nested wildcard fields', () => {
+		const headings = ['id', 'title', 'author.name'];
+		const originalFields = ['*.*'];
+		const result = reorderCsvHeadings(headings, originalFields);
+		expect(result).toEqual(['id', 'title', 'author.name']);
+	});
+
+	test('handles deeply nested m2o headings', () => {
+		const headings = ['id', 'title', 'author.id', 'author.address.street', 'author.address.city'];
+		const originalFields = ['author.id', 'author.address.street', 'author.address.city', 'id', 'title'];
+		const result = reorderCsvHeadings(headings, originalFields);
+		expect(result).toEqual(['author.id', 'author.address.street', 'author.address.city', 'id', 'title']);
+	});
+
+	test('handles a2o collection scope syntax', () => {
+		const headings = ['id', 'item', 'title'];
+		const originalFields = ['title', 'item:posts.id', 'id'];
+		const result = reorderCsvHeadings(headings, originalFields);
+		expect(result).toEqual(['title', 'item', 'id']);
+	});
+
+	test('does not modify original headings array', () => {
+		const headings = ['id', 'title', 'status'];
+		const originalFields = ['status', 'title', 'id'];
+		const copy = [...headings];
+		reorderCsvHeadings(headings, originalFields);
+		expect(headings).toEqual(copy);
+	});
 });
 
 describe('createErrorTracker', () => {

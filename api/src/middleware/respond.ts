@@ -98,16 +98,24 @@ export const respond: RequestHandler = asyncHandler(async (req, res) => {
 			return res.status(200).send(exportService.transform(res.locals['payload']?.data, 'xml'));
 		}
 
-		if (req.sanitizedQuery.export === 'csv') {
-			res.attachment(`${filename}.csv`);
-			res.set('Content-Type', 'text/csv');
-			return res.status(200).send(exportService.transform(res.locals['payload']?.data, 'csv'));
-		}
+		if (req.sanitizedQuery.export === 'csv' || req.sanitizedQuery.export === 'csv_utf8') {
+			const format = req.sanitizedQuery.export;
+			const contentType = format === 'csv_utf8' ? 'text/csv; charset=utf-8' : 'text/csv';
 
-		if (req.sanitizedQuery.export === 'csv_utf8') {
+			let csvHeadings: string[] | null = null;
+
+			if (req.collection) {
+				csvHeadings = await exportService.getCsvHeadings(req.collection, req.sanitizedQuery);
+			}
+
 			res.attachment(`${filename}.csv`);
-			res.set('Content-Type', 'text/csv; charset=utf-8');
-			return res.status(200).send(exportService.transform(res.locals['payload']?.data, 'csv_utf8'));
+			res.set('Content-Type', contentType);
+
+			return res.status(200).send(
+				exportService.transform(res.locals['payload']?.data, format, {
+					fields: csvHeadings,
+				}),
+			);
 		}
 
 		if (req.sanitizedQuery.export === 'yaml') {

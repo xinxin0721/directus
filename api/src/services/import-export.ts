@@ -725,24 +725,7 @@ export class ExportService {
 						let csvHeadings = null;
 
 						if (format.startsWith('csv')) {
-							if (!query.fields) query.fields = ['*'];
-
-							// to ensure the all headings are included in the CSV file, all possible fields need to be determined.
-
-							const parsedFields = await parseFields(
-								{
-									parentCollection: collection,
-									fields: query.fields,
-									query: query,
-									accountability: this.accountability,
-								},
-								{
-									schema: this.schema,
-									knex: database,
-								},
-							);
-
-							csvHeadings = getHeadingsForCsvExport(parsedFields);
+							csvHeadings = await this.getCsvHeadings(collection, query);
 						}
 
 						await appendFile(
@@ -822,6 +805,31 @@ Your export of ${collection} is ready. <a href="${href}">Click here to view.</a>
 		} finally {
 			await tmpFile?.cleanup();
 		}
+	}
+
+	/**
+	 * Generate deterministic, permission-aware CSV headings for the given
+	 * collection and query. Headings are reordered to match the original
+	 * field order in the request.
+	 */
+	async getCsvHeadings(collection: string, query: Partial<Query>): Promise<string[]> {
+		const fields = query.fields ?? ['*'];
+
+		const parsedFields = await parseFields(
+			{
+				parentCollection: collection,
+				fields,
+				query: query,
+				accountability: this.accountability,
+			},
+			{
+				schema: this.schema,
+				knex: this.knex,
+			},
+		);
+
+		const headings = getHeadingsForCsvExport(parsedFields);
+		return reorderCsvHeadings(headings, fields);
 	}
 
 	/**
@@ -922,4 +930,38 @@ export function getHeadingsForCsvExport(
 	});
 
 	return fieldNames;
+}
+
+/**
+ * Reorder CSV headings to match the root-field order of the originally requested fields.
+ *
+ * parseFields() produces AST nodes where plain fields come before relational nodes,
+ * so getHeadingsForCsvExport() returns headings in a different order than what was
+ * requested. This function re-sorts headings to match the original field order.
+ */
+export function reorderCsvHeadings(headings: string[], originalFields: string[]): string[] {
+	const rootOrder: string[] = [];
+
+	for (const field of originalFields) {
+		if (field === '*' || field.startsWith('*.')) {
+			return headings;
+		}
+
+		// Strip a2o collection scope (e.g. "field:collection" → "field")
+		const root = field.split('.')[0]!.split(':')[0]!;
+
+		if (!rootOrder.includes(root)) {
+			rootOrder.push(root);
+		}
+	}
+
+	return [...headings].sort((a, b) => {
+		const rootA = a.split('.')[0]!;
+		const rootB = b.split('.')[0]!;
+		const indexA = rootOrder.indexOf(rootA);
+		const indexB = rootOrder.indexOf(rootB);
+		const safeA = indexA === -1 ? rootOrder.length : indexA;
+		const safeB = indexB === -1 ? rootOrder.length : indexB;
+		return safeA - safeB;
+	});
 }
