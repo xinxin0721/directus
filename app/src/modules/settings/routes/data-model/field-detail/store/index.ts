@@ -12,6 +12,13 @@ import { useFieldsStore } from '@/stores/fields';
 import { useRelationsStore } from '@/stores/relations';
 import { getLocalTypeForField } from '@/utils/get-local-type';
 
+interface CreatedResource {
+	type: 'field' | 'collection' | 'relation';
+	collection: string;
+	field?: string;
+	isJunctionCollection?: boolean;
+}
+
 export function syncFieldDetailStoreProperty(path: string, defaultValue?: any) {
 	const fieldDetailStore = useFieldDetailStore();
 
@@ -259,26 +266,76 @@ export const useFieldDetailStore = defineStore({
 
 			this.saving = true;
 
+			const createdResources: CreatedResource[] = [];
+
 			try {
+				// Step 1: Upsert the primary field
 				if (Object.keys(this.fieldUpdates).length > 0) {
+					const isNew = this.editing === '+' || !fieldsStore.getField(this.collection!, this.editing);
+
 					await fieldsStore.upsertField(this.collection, this.editing, this.fieldUpdates);
+
+					if (isNew && this.field.field) {
+						createdResources.push({
+							type: 'field',
+							collection: this.collection!,
+							field: this.field.field,
+						});
+					}
 				}
 
-				for (const collection of Object.values(this.collections)) {
+				// Step 2: Upsert collections (junction / related)
+				for (const [key, collection] of Object.entries(this.collections)) {
 					if (!collection || !collection.collection) continue;
-					await collectionsStore.upsertCollection(collection?.collection, collection);
+
+					const isNew = !collectionsStore.getCollection(collection.collection);
+
+					await collectionsStore.upsertCollection(collection.collection, collection);
+
+					if (isNew) {
+						createdResources.push({
+							type: 'collection',
+							collection: collection.collection,
+							isJunctionCollection: key === 'junction',
+						});
+					}
 				}
 
+				// Step 3: Upsert junction / related fields
 				for (const field of Object.values(this.fields)) {
 					if (!field || !field.collection || !field.field) continue;
+
+					const isNew = !fieldsStore.getField(field.collection, field.field);
+
 					await fieldsStore.upsertField(field.collection, field.field, field);
+
+					if (isNew) {
+						createdResources.push({
+							type: 'field',
+							collection: field.collection,
+							field: field.field,
+						});
+					}
 				}
 
+				// Step 4: Upsert relations
 				for (const relation of Object.values(this.relations)) {
 					if (!relation || !relation.collection || !relation.field) continue;
+
+					const isNew = !relationsStore.getRelationForField(relation.collection, relation.field);
+
 					await relationsStore.upsertRelation(relation.collection, relation.field, relation);
+
+					if (isNew) {
+						createdResources.push({
+							type: 'relation',
+							collection: relation.collection,
+							field: relation.field,
+						});
+					}
 				}
 
+				// Step 5: Inject initial items
 				for (const collection of Object.keys(this.items)) {
 					await api.post(getEndpoint(collection), this.items[collection]);
 				}
@@ -286,8 +343,91 @@ export const useFieldDetailStore = defineStore({
 				await fieldsStore.hydrate({ skipTranslation: true });
 				this.saving = false;
 			} catch (error) {
+				await this.rollbackCreatedResources(createdResources);
 				this.saving = false;
 				throw error;
+			}
+		},
+
+		async rollbackCreatedResources(createdResources: CreatedResource[]) {
+			if (createdResources.length === 0) {
+				await this.hydrateAllStores();
+				return;
+			}
+
+			// Prefer cascade delete: deleting a junction collection cascades to its fields,
+			// relations, and the alias field on the parent collection
+			const newJunction = createdResources.find((r) => r.type === 'collection' && r.isJunctionCollection);
+
+			if (newJunction) {
+				try {
+					await api.delete(`/collections/${newJunction.collection}`);
+				} catch (cascadeError) {
+					console.warn(
+						`[field-detail] Failed to cascade-delete junction collection "${newJunction.collection}":`,
+						cascadeError,
+					);
+
+					// Cascade failed — fall back to deleting resources individually
+					await this.rollbackIndividualResources(createdResources);
+					await this.hydrateAllStores();
+					return;
+				}
+
+				// Cascade succeeded — clean up any resources outside the junction collection
+				const remaining = createdResources.filter(
+					(r) => r.collection !== newJunction.collection && !(r.type === 'collection' && r === newJunction),
+				);
+
+				if (remaining.length > 0) {
+					await this.rollbackIndividualResources(remaining);
+				}
+			} else {
+				await this.rollbackIndividualResources(createdResources);
+			}
+
+			await this.hydrateAllStores();
+		},
+
+		async rollbackIndividualResources(resources: CreatedResource[]) {
+			// Delete in reverse creation order: relations → fields → collections → primary field
+			const reversed = [...resources].reverse();
+
+			for (const resource of reversed) {
+				try {
+					switch (resource.type) {
+						case 'relation':
+							await api.delete(`/relations/${resource.collection}/${resource.field}`);
+							break;
+						case 'field':
+							await api.delete(`/fields/${resource.collection}/${resource.field}`);
+							break;
+						case 'collection':
+							await api.delete(`/collections/${resource.collection}`);
+							break;
+					}
+				} catch (cleanupError) {
+					console.warn(
+						`[field-detail] Failed to cleanup ${resource.type} "${resource.collection}/${resource.field ?? ''}":`,
+						cleanupError,
+					);
+				}
+			}
+		},
+
+		async hydrateAllStores() {
+			const collectionsStore = useCollectionsStore();
+			const fieldsStore = useFieldsStore();
+			const relationsStore = useRelationsStore();
+
+			try {
+				await Promise.all([
+					collectionsStore.hydrate(),
+					fieldsStore.hydrate({ skipTranslation: true }),
+					relationsStore.hydrate(),
+				]);
+			} catch (hydrateError) {
+				console.warn('[field-detail] Failed to hydrate stores after rollback:', hydrateError);
 			}
 		},
 	},

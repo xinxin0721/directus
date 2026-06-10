@@ -35,23 +35,32 @@ export const useRelationsStore = defineStore('relations', () => {
 
 	const upsertRelation = async (collection: string, field: string, values: DeepPartial<Relation>) => {
 		const existing = getRelationForField(collection, field);
+		const stateClone = [...relations.value];
 
-		if (existing) {
-			if (isEqual(existing, values)) return;
+		try {
+			if (existing) {
+				if (isEqual(existing, values)) return;
 
-			const updatedRelationResponse = await api.patch<{ data: Relation }>(`/relations/${collection}/${field}`, values);
+				const updatedRelationResponse = await api.patch<{ data: Relation }>(
+					`/relations/${collection}/${field}`,
+					values,
+				);
 
-			relations.value = relations.value.map((relation) => {
-				if (relation.collection === collection && relation.field === field) {
-					return updatedRelationResponse.data.data;
-				}
+				relations.value = relations.value.map((relation) => {
+					if (relation.collection === collection && relation.field === field) {
+						return updatedRelationResponse.data.data;
+					}
 
-				return relation;
-			});
-		} else {
-			const createdRelationResponse = await api.post<{ data: Relation }>(`/relations`, values);
+					return relation;
+				});
+			} else {
+				const createdRelationResponse = await api.post<{ data: Relation }>(`/relations`, values);
 
-			relations.value = [...relations.value, createdRelationResponse.data.data];
+				relations.value = [...relations.value, createdRelationResponse.data.data];
+			}
+		} catch (error) {
+			relations.value = stateClone;
+			throw error;
 		}
 	};
 
