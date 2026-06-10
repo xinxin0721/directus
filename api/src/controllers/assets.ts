@@ -355,35 +355,40 @@ router.get(
 					);
 				}
 
-				const filesService = new FilesService({
-					schema: req.schema,
-				});
+				try {
+					const filesService = new FilesService({
+						schema: req.schema,
+						accountability: req.accountability,
+					});
 
-				const fileRecord = await filesService.readOne(id, { fields: ['modified_on'] });
+					const fileRecord = await filesService.readOne(id, { fields: ['modified_on'] });
 
-				if (fileRecord?.modified_on) {
-					const modifiedOnTime = new Date(fileRecord.modified_on).getTime();
-					const etag = `"${Math.floor(modifiedOnTime / 1000)}"`;
+					if (fileRecord?.modified_on) {
+						const modifiedOnTime = new Date(fileRecord.modified_on).getTime();
+						const etag = `"${Math.floor(modifiedOnTime / 1000)}"`;
 
-					if (ifNoneMatch === etag) {
-						res.setHeader('Cache-Control', 'max-age=0, must-revalidate');
-						res.setHeader('ETag', etag);
-						res.setHeader('Last-Modified', new Date(modifiedOnTime).toUTCString());
-						res.status(304);
-						return res.end();
-					}
-
-					if (ifModifiedSince) {
-						const ifModifiedSinceTime = new Date(ifModifiedSince).getTime();
-
-						if (Math.floor(modifiedOnTime / 1000) <= Math.floor(ifModifiedSinceTime / 1000)) {
+						if (ifNoneMatch === etag) {
 							res.setHeader('Cache-Control', 'max-age=0, must-revalidate');
 							res.setHeader('ETag', etag);
 							res.setHeader('Last-Modified', new Date(modifiedOnTime).toUTCString());
 							res.status(304);
 							return res.end();
 						}
+
+						if (ifModifiedSince) {
+							const ifModifiedSinceTime = new Date(ifModifiedSince).getTime();
+
+							if (Math.floor(modifiedOnTime / 1000) <= Math.floor(ifModifiedSinceTime / 1000)) {
+								res.setHeader('Cache-Control', 'max-age=0, must-revalidate');
+								res.setHeader('ETag', etag);
+								res.setHeader('Last-Modified', new Date(modifiedOnTime).toUTCString());
+								res.status(304);
+								return res.end();
+							}
+						}
 					}
+				} catch {
+					// Field permission denied — skip cache revalidation, fall through to getAsset
 				}
 			}
 		}

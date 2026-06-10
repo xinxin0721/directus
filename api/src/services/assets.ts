@@ -59,7 +59,7 @@ export class AssetsService {
 			return file;
 		}
 
-		const bypassFields: (keyof File)[] = ['type', 'filesize'];
+		const bypassFields: (keyof File)[] = ['id', 'type', 'filesize'];
 		const fieldsToKeep = new Set<string>([...allowedFields, ...bypassFields]);
 
 		const filteredFile: Partial<File> = {};
@@ -88,7 +88,7 @@ export class AssetsService {
 				if (archive.destroyed) break;
 
 				const file = await this.sudoFilesService.readOne(id, {
-					fields: ['id', 'storage', 'filename_disk', 'filename_download', 'modified_on', 'type'],
+					fields: ['id', 'storage', 'filename_disk', 'modified_on', 'type'],
 				});
 
 				const exists = await storage.location(file.storage).exists(file.filename_disk);
@@ -99,7 +99,8 @@ export class AssetsService {
 
 				const assetStream = await storage.location(file.storage).read(file.filename_disk, { version });
 
-				const fileExtension = path.extname(file.filename_download) || (file.type && '.' + extension(file.type)) || '';
+				const fileExtension =
+					(filename_download && path.extname(filename_download)) || (file.type && '.' + extension(file.type)) || '';
 
 				const dedupedFileName = deduper.add(filename_download, { group: folder, fallback: file.id + fileExtension });
 

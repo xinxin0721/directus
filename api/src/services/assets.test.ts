@@ -349,7 +349,7 @@ describe('AssetsService', () => {
 		});
 
 		describe('bypass fields', () => {
-			it('should always include type and filesize even if not in allowedRootFields', async () => {
+			it('should always include id, type and filesize even if not in allowedRootFields', async () => {
 				const accountability: Accountability = {
 					user: 'test-user-id',
 					role: 'test-role-id',
@@ -369,13 +369,16 @@ describe('AssetsService', () => {
 
 				vi.mocked(validateItemAccess).mockResolvedValue({
 					accessAllowed: true,
-					allowedRootFields: ['id'],
+					allowedRootFields: ['title'],
 				});
 
 				const result = await service.getAsset(mockFileId);
 
+				expect(result.file.id).toBe(mockFile.id);
 				expect(result.file.type).toBe(mockFile.type);
 				expect(result.file.filesize).toBe(mockFile.filesize);
+				expect(result.file.title).toBe(mockFile.title);
+				expect(result.file.filename_download).toBeUndefined();
 			});
 		});
 	});
@@ -592,6 +595,36 @@ describe('AssetsService', () => {
 			expect(mockArchiver.append).toHaveBeenCalledWith(expect.any(Readable), {
 				prefix: undefined,
 				name: '1.txt',
+			});
+		});
+
+		test('should derive extension from type, not sudo filename_download, when field is restricted', async () => {
+			vi.spyOn(FilesService.prototype, 'readByQuery').mockResolvedValue([
+				{ id: 'file1', folder: null, filename_download: null },
+			] as unknown as File[]);
+
+			vi.spyOn(FilesService.prototype, 'readOne').mockImplementationOnce(
+				async () =>
+					({
+						id: 'file1',
+						storage: 'local',
+						filename_disk: 'disk-file.csv',
+						filename_download: 'real-name.csv',
+						type: 'application/pdf',
+						modified_on: null,
+					}) as unknown as File,
+			);
+
+			const assetsService = new AssetsService({
+				schema: mockSchema,
+			});
+
+			const result = await assetsService.zipFiles(['file1']);
+			await result.complete();
+
+			expect(mockArchiver.append).toHaveBeenCalledWith(expect.any(Readable), {
+				prefix: undefined,
+				name: 'file1.pdf',
 			});
 		});
 	});
