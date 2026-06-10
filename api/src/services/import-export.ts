@@ -200,6 +200,34 @@ export function createErrorTracker() {
 	};
 }
 
+/**
+ * Format an array of DirectusError (from buildFinalErrors) into a human-readable string.
+ * Used in background import failure notifications where structured error arrays
+ * need to be rendered as plain text.
+ */
+export function formatImportErrors(errors: DirectusError[]): string {
+	if (!Array.isArray(errors)) return errors?.message ?? String(errors);
+
+	return errors
+		.map((err) => {
+			const ext = err.extensions as any;
+
+			if (ext?.field && ext?.rows) {
+				const rowStr = (ext.rows as Array<ImportRowLines | ImportRowRange>)
+					.map((r) => {
+						if (r.type === 'lines') return r.rows.join(', ');
+						return `${r.start}–${r.end}`;
+					})
+					.join(', ');
+
+				return `Field "${ext.field}": ${err.message} (rows: ${rowStr})`;
+			}
+
+			return err.message;
+		})
+		.join('\n');
+}
+
 const store = useStore<{ importCount: number | undefined }>(String(env['IMPORT_EXPORT_NAMESPACE']), {
 	ttl: ms((env['IMPORT_TIMEOUT'] as StringValue) ?? '1h'),
 });
@@ -322,9 +350,13 @@ export class ImportService {
 				.catch(async (error) => {
 					logger.error(error, `Background import to ${collection} failed`);
 
+					const errorDetail = Array.isArray(error)
+						? formatImportErrors(error)
+						: (error as any).message ?? '';
+
 					await notify(
 						'Your import has failed',
-						`Your import in ${collection} has failed.\n\n${(error as any).message ?? ''}`,
+						`Your import in ${collection} has failed.\n\n${errorDetail}`,
 					);
 				})
 				.finally(async () => await decrementImportCount());
@@ -381,7 +413,7 @@ export class ImportService {
 								saveQueue.kill();
 
 								destroyPipedStream(extractJSON, stream);
-								reject();
+								reject(errorTracker.buildFinalErrors());
 							}
 
 							return;
@@ -435,12 +467,27 @@ export class ImportService {
 					timeout = setTimeout(() => {
 						saveQueue.kill();
 						destroyPipedStream(extractJSON, stream);
-						reject(new TimeoutError({ category: 'Import', duration }));
+
+						const timeoutError = new TimeoutError({ category: 'Import', duration });
+
+						if (errorTracker.hasErrors()) {
+							(timeoutError as any).importErrors = errorTracker.buildFinalErrors();
+						}
+
+						reject(timeoutError);
 					}, duration);
 				});
-			} catch (error) {
+			} catch (error: any) {
+				if (Array.isArray(error) && error.length > 0) {
+					throw error;
+				}
+
 				if (!error && errorTracker.hasErrors()) {
 					throw errorTracker.buildFinalErrors();
+				}
+
+				if (error?.importErrors) {
+					throw [...error.importErrors, error];
 				}
 
 				throw error;
@@ -508,7 +555,7 @@ export class ImportService {
 							if (errorTracker.shouldStop()) {
 								saveQueue.kill();
 								cleanup(true);
-								reject();
+								reject(errorTracker.buildFinalErrors());
 							}
 
 							return;
@@ -611,7 +658,14 @@ export class ImportService {
 					timeout = setTimeout(() => {
 						saveQueue.kill();
 						destroyPipedStream(fileWriteStream, stream);
-						reject(new TimeoutError({ category: 'Import', duration }));
+
+						const timeoutError = new TimeoutError({ category: 'Import', duration });
+
+						if (errorTracker.hasErrors()) {
+							(timeoutError as any).importErrors = errorTracker.buildFinalErrors();
+						}
+
+						reject(timeoutError);
 					}, duration);
 
 					stream
@@ -621,9 +675,17 @@ export class ImportService {
 						})
 						.pipe(fileWriteStream);
 				});
-			} catch (error) {
+			} catch (error: any) {
+				if (Array.isArray(error) && error.length > 0) {
+					throw error;
+				}
+
 				if (!error && errorTracker.hasErrors()) {
 					throw errorTracker.buildFinalErrors();
+				}
+
+				if (error?.importErrors) {
+					throw [...error.importErrors, error];
 				}
 
 				throw error;

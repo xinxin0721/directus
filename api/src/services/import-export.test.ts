@@ -9,7 +9,7 @@ import { validateAccess } from '../permissions/modules/validate-access/validate-
 import { createDefaultAccountability } from '../permissions/utils/create-default-accountability.js';
 import type { FieldNode, FunctionFieldNode, NestedCollectionNode } from '../types/ast.js';
 import { getService } from '../utils/get-service.js';
-import { createErrorTracker, getHeadingsForCsvExport, ImportService } from './import-export.js';
+import { createErrorTracker, formatImportErrors, getHeadingsForCsvExport, ImportService } from './import-export.js';
 import { NotificationsService } from './notifications.js';
 
 const cache: { importCount?: number } = {};
@@ -1337,5 +1337,294 @@ describe('ImportService', () => {
 
 			expect(mockUpsertOne).toHaveBeenCalledTimes(1);
 		});
+	});
+});
+
+describe('background import failure notification', () => {
+	let db: Knex;
+	let tracker: Tracker;
+	let service: ImportService;
+
+	const baseSchema = new SchemaBuilder()
+		.collection('test_collection', (c) => {
+			c.field('id').id();
+			c.field('title').string();
+		})
+		.build();
+
+	beforeEach(() => {
+		db = knex.default({ client: MockClient }) as unknown as Knex;
+		tracker = createTracker(db);
+	});
+
+	afterEach(() => {
+		tracker.reset();
+	});
+
+	test('formats structured validation errors in background failure notification', async () => {
+		service = new ImportService({
+			knex: db,
+			schema: baseSchema,
+			accountability: {
+				...createDefaultAccountability(),
+				user: 'fake-user',
+			},
+		});
+
+		let resolve: any;
+
+		const notifyPromise = new Promise((res) => {
+			resolve = res;
+		});
+
+		NotificationsService.prototype.createOne = vi.fn().mockImplementation(() => {
+			resolve();
+		});
+
+		service.importCSV = async () => {
+			const errors = [
+				{
+					code: 'FAILED_VALIDATION',
+					message: 'Validation failed for field "email".',
+					extensions: {
+						field: 'email',
+						type: 'nnull',
+						rows: [{ type: 'lines', rows: [1, 3, 5] }],
+					},
+				},
+				{
+					code: 'FAILED_VALIDATION',
+					message: 'Validation failed for field "name".',
+					extensions: {
+						field: 'name',
+						type: 'nempty',
+						rows: [{ type: 'range', start: 2, end: 8 }],
+					},
+				},
+			];
+
+			throw errors;
+		};
+
+		const stream = new PassThrough();
+		stream.push('test');
+
+		const promise = service.import('test_collection', 'text/csv', stream, { background: true });
+		stream.end('finish');
+
+		await expect(promise).resolves.toBeUndefined();
+		await notifyPromise;
+
+		expect(NotificationsService.prototype.createOne).toHaveBeenLastCalledWith({
+			message: expect.stringContaining('Field "email"'),
+			recipient: 'fake-user',
+			sender: 'fake-user',
+			subject: 'Your import has failed',
+		});
+
+		const call = (NotificationsService.prototype.createOne as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+		expect(call.message).toContain('Field "email": Validation failed for field "email". (rows: 1, 3, 5)');
+		expect(call.message).toContain('Field "name": Validation failed for field "name". (rows: 2–8)');
+	});
+
+	test('formats non-array error message in background failure notification', async () => {
+		service = new ImportService({
+			knex: db,
+			schema: baseSchema,
+			accountability: {
+				...createDefaultAccountability(),
+				user: 'fake-user',
+			},
+		});
+
+		let resolve: any;
+
+		const notifyPromise = new Promise((res) => {
+			resolve = res;
+		});
+
+		NotificationsService.prototype.createOne = vi.fn().mockImplementation(() => {
+			resolve();
+		});
+
+		service.importCSV = async () => {
+			throw new Error('Something went wrong');
+		};
+
+		const stream = new PassThrough();
+		stream.push('test');
+
+		const promise = service.import('test_collection', 'text/csv', stream, { background: true });
+		stream.end('finish');
+
+		await expect(promise).resolves.toBeUndefined();
+		await notifyPromise;
+
+		expect(NotificationsService.prototype.createOne).toHaveBeenLastCalledWith({
+			message: `Hello Unknown User,\n\nYour import in test_collection has failed.\n\nSomething went wrong\n`,
+			recipient: 'fake-user',
+			sender: 'fake-user',
+			subject: 'Your import has failed',
+		});
+	});
+
+	test('resets the counter even when background import fails with structured errors', async () => {
+		service = new ImportService({
+			knex: db,
+			schema: baseSchema,
+			accountability: {
+				...createDefaultAccountability(),
+				user: 'fake-user',
+			},
+		});
+
+		let resolve: any;
+
+		const notifyPromise = new Promise((res) => {
+			resolve = res;
+		});
+
+		NotificationsService.prototype.createOne = vi.fn().mockImplementation(() => {
+			resolve();
+		});
+
+		service.importCSV = async () => {
+			throw [
+				{
+					code: 'FAILED_VALIDATION',
+					message: 'Validation failed for field "email".',
+					extensions: {
+						field: 'email',
+						type: 'nnull',
+						rows: [{ type: 'lines', rows: [1] }],
+					},
+				},
+			];
+		};
+
+		const stream = new PassThrough();
+		stream.push('test');
+
+		const promise = service.import('test_collection', 'text/csv', stream, { background: true });
+		stream.end('finish');
+
+		await expect(promise).resolves.toBeUndefined();
+		await notifyPromise;
+
+		// Wait for the .finally() block to decrement the counter
+		await setTimeout(1);
+
+		// The import count should be reset to 0 after failure
+		expect(cache.importCount).toEqual(0);
+	});
+});
+
+describe('formatImportErrors', () => {
+	test('formats field errors with line numbers', () => {
+		const errors = [
+			{
+				code: 'FAILED_VALIDATION',
+				message: 'Validation failed for field "email".',
+				extensions: {
+					field: 'email',
+					type: 'nnull',
+					rows: [{ type: 'lines', rows: [1, 3, 5] }],
+				},
+			},
+		] as any[];
+
+		const result = formatImportErrors(errors);
+
+		expect(result).toBe('Field "email": Validation failed for field "email". (rows: 1, 3, 5)');
+	});
+
+	test('formats field errors with range', () => {
+		const errors = [
+			{
+				code: 'FAILED_VALIDATION',
+				message: 'Validation failed for field "name".',
+				extensions: {
+					field: 'name',
+					type: 'nempty',
+					rows: [{ type: 'range', start: 1, end: 10 }],
+				},
+			},
+		] as any[];
+
+		const result = formatImportErrors(errors);
+
+		expect(result).toBe('Field "name": Validation failed for field "name". (rows: 1–10)');
+	});
+
+	test('formats multiple errors separated by newlines', () => {
+		const errors = [
+			{
+				code: 'FAILED_VALIDATION',
+				message: 'Validation failed for field "email".',
+				extensions: {
+					field: 'email',
+					type: 'nnull',
+					rows: [{ type: 'lines', rows: [1, 3] }],
+				},
+			},
+			{
+				code: 'FAILED_VALIDATION',
+				message: 'Validation failed for field "age".',
+				extensions: {
+					field: 'age',
+					type: 'gte',
+					rows: [{ type: 'range', start: 5, end: 20 }],
+				},
+			},
+		] as any[];
+
+		const result = formatImportErrors(errors);
+
+		expect(result).toContain('Field "email"');
+		expect(result).toContain('Field "age"');
+		expect(result.split('\n')).toHaveLength(2);
+	});
+
+	test('handles errors without field extensions', () => {
+		const errors = [
+			{
+				code: 'TIMEOUT',
+				message: 'Import timed out',
+				extensions: {},
+			},
+		] as any[];
+
+		const result = formatImportErrors(errors);
+
+		expect(result).toBe('Import timed out');
+	});
+
+	test('handles mixed row types in a single error', () => {
+		const errors = [
+			{
+				code: 'FAILED_VALIDATION',
+				message: 'Validation failed.',
+				extensions: {
+					field: 'status',
+					type: 'in',
+					rows: [
+						{ type: 'range', start: 1, end: 5 },
+						{ type: 'lines', rows: [10, 15, 20] },
+					],
+				},
+			},
+		] as any[];
+
+		const result = formatImportErrors(errors);
+
+		expect(result).toBe('Field "status": Validation failed. (rows: 1–5, 10, 15, 20)');
+	});
+
+	test('falls back to error.message for non-array input', () => {
+		const error = { message: 'Something went wrong' } as any;
+
+		const result = formatImportErrors(error);
+
+		expect(result).toBe('Something went wrong');
 	});
 });
