@@ -41,50 +41,72 @@ export function reduceSchema(schema: SchemaOverview, fieldMap: FieldMap): Schema
 		};
 	}
 
-	reduced.relations = schema.relations.filter((relation) => {
-		let collectionsAllowed = true;
-		let fieldsAllowed = true;
+	reduced.relations = schema.relations
+		.filter((relation) => {
+			let collectionsAllowed = true;
+			let fieldsAllowed = true;
 
-		if (Object.keys(fieldMap).includes(relation.collection) === false) {
-			collectionsAllowed = false;
-		}
+			if (Object.keys(fieldMap).includes(relation.collection) === false) {
+				collectionsAllowed = false;
+			}
 
-		if (
-			relation.related_collection &&
-			(Object.keys(fieldMap).includes(relation.related_collection) === false ||
-				// Ignore legacy permissions with an empty fields array
-				fieldMap[relation.related_collection]?.length === 0)
-		) {
-			collectionsAllowed = false;
-		}
+			if (
+				relation.related_collection &&
+				(Object.keys(fieldMap).includes(relation.related_collection) === false ||
+					// Ignore legacy permissions with an empty fields array
+					fieldMap[relation.related_collection]?.length === 0)
+			) {
+				collectionsAllowed = false;
+			}
 
-		if (
-			relation.meta?.one_allowed_collections &&
-			relation.meta.one_allowed_collections.every((collection) => Object.keys(fieldMap).includes(collection)) === false
-		) {
-			collectionsAllowed = false;
-		}
+			if (
+				relation.meta?.one_allowed_collections &&
+				relation.meta.one_allowed_collections.some((collection) => Object.keys(fieldMap).includes(collection)) === false
+			) {
+				collectionsAllowed = false;
+			}
 
-		if (
-			!fieldMap[relation.collection] ||
-			(fieldMap[relation.collection]?.includes('*') === false &&
-				fieldMap[relation.collection]?.includes(relation.field) === false)
-		) {
-			fieldsAllowed = false;
-		}
+			if (
+				!fieldMap[relation.collection] ||
+				(fieldMap[relation.collection]?.includes('*') === false &&
+					fieldMap[relation.collection]?.includes(relation.field) === false)
+			) {
+				fieldsAllowed = false;
+			}
 
-		if (
-			relation.related_collection &&
-			relation.meta?.one_field &&
-			(!fieldMap[relation.related_collection] ||
-				(fieldMap[relation.related_collection]?.includes('*') === false &&
-					fieldMap[relation.related_collection]?.includes(relation.meta?.one_field) === false))
-		) {
-			fieldsAllowed = false;
-		}
+			if (
+				relation.related_collection &&
+				relation.meta?.one_field &&
+				(!fieldMap[relation.related_collection] ||
+					(fieldMap[relation.related_collection]?.includes('*') === false &&
+						fieldMap[relation.related_collection]?.includes(relation.meta?.one_field) === false))
+			) {
+				fieldsAllowed = false;
+			}
 
-		return collectionsAllowed && fieldsAllowed;
-	});
+			return collectionsAllowed && fieldsAllowed;
+		})
+		.map((relation) => {
+			if (relation.meta?.one_allowed_collections) {
+				const allowedKeys = Object.keys(fieldMap);
+
+				const filteredCollections = relation.meta.one_allowed_collections.filter((collection) =>
+					allowedKeys.includes(collection),
+				);
+
+				if (filteredCollections.length !== relation.meta.one_allowed_collections.length) {
+					return {
+						...relation,
+						meta: {
+							...relation.meta,
+							one_allowed_collections: filteredCollections,
+						},
+					};
+				}
+			}
+
+			return relation;
+		});
 
 	return reduced;
 }

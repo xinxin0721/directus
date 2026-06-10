@@ -1,4 +1,5 @@
 import { useEnv } from '@directus/env';
+import { ForbiddenError } from '@directus/errors';
 import type {
 	AbstractServiceOptions,
 	Accountability,
@@ -57,6 +58,22 @@ export class GraphQLService {
 		);
 
 		if (validationErrors.length > 0) {
+			if (!this.accountability?.admin) {
+				const fieldNotFoundPattern = /^Cannot query field "([^"]+)" on type "([^"]+)"/;
+
+				for (const error of validationErrors) {
+					const match = error.message.match(fieldNotFoundPattern);
+
+					if (match) {
+						const [, fieldName, typeName] = match;
+
+						throw new ForbiddenError({
+							reason: `You don't have permission to access field "${fieldName}" in collection "${typeName}" or it does not exist.`,
+						});
+					}
+				}
+			}
+
 			throw new GraphQLValidationError({ errors: validationErrors });
 		}
 

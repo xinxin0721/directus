@@ -812,6 +812,8 @@ export async function getReadableTypes(
 			ReadableCollectionFilterTypes[relation.collection]?.removeField(relation.field);
 
 			for (const collection of relation.meta.one_allowed_collections) {
+				if (!ReadableCollectionFilterTypes[collection]) continue;
+
 				ReadableCollectionQuantifierFilterTypes[relation.collection]?.addFields({
 					[`${relation.field}__${collection}`]: ReadableCollectionFilterTypes[collection]!,
 				});
