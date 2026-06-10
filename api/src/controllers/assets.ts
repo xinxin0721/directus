@@ -340,7 +340,19 @@ router.get(
 			const ifModifiedSince = req.headers['if-modified-since'];
 
 			if (ifNoneMatch || ifModifiedSince) {
-				if (req.accountability) {
+				// Replicate the public-asset bypass that getAsset() uses
+				const database = getDatabase();
+
+				const publicSettings = await database
+					.select('project_logo', 'public_background', 'public_foreground', 'public_favicon')
+					.from('directus_settings')
+					.first();
+
+				const systemPublicKeys: string[] = Object.values(publicSettings || {});
+				const isPublicAsset = systemPublicKeys.includes(id);
+
+				// Validate item-level access for non-public assets only
+				if (!isPublicAsset && req.accountability) {
 					await validateAccess(
 						{
 							accountability: req.accountability,
@@ -349,17 +361,27 @@ router.get(
 							primaryKeys: [id],
 						},
 						{
-							knex: getDatabase(),
+							knex: database,
 							schema: req.schema,
 						},
 					);
 				}
 
+				// For public assets, sudo is safe (publicly accessible by definition).
+				// For authenticated users, pass accountability so field-level permissions are enforced.
 				const filesService = new FilesService({
 					schema: req.schema,
+					accountability: isPublicAsset ? undefined : req.accountability,
 				});
 
-				const fileRecord = await filesService.readOne(id, { fields: ['modified_on'] });
+				let fileRecord: { modified_on?: string | Date } | null = null;
+
+				try {
+					fileRecord = await filesService.readOne(id, { fields: ['modified_on'] });
+				} catch {
+					// User lacks permission to read modified_on.
+					// Skip the 304 optimization — getAsset() below handles permissions correctly.
+				}
 
 				if (fileRecord?.modified_on) {
 					const modifiedOnTime = new Date(fileRecord.modified_on).getTime();

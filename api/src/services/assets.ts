@@ -13,6 +13,7 @@ import type {
 	AbstractServiceOptions,
 	Accountability,
 	File,
+	Filter,
 	Range,
 	SchemaOverview,
 	Stat,
@@ -29,6 +30,9 @@ import { SUPPORTED_IMAGE_TRANSFORM_FORMATS } from '../constants.js';
 import getDatabase from '../database/index.js';
 import { useLogger } from '../logger/index.js';
 import { validateItemAccess } from '../permissions/modules/validate-access/lib/validate-item-access.js';
+import { fetchPolicies } from '../permissions/lib/fetch-policies.js';
+import { fetchPermissions } from '../permissions/lib/fetch-permissions.js';
+import { hasItemPermissions } from '../permissions/modules/process-ast/utils/has-item-permissions.js';
 import { getStorage } from '../storage/index.js';
 import { getMilliseconds } from '../utils/get-milliseconds.js';
 import { isValidUuid } from '../utils/is-valid-uuid.js';
@@ -71,6 +75,64 @@ export class AssetsService {
 		}
 
 		return filteredFile;
+	}
+
+	/**
+	 * Build a WHERE filter from item-level permissions for directus_files read access.
+	 *
+	 * Ensures that zip downloads only include files the user has item-level access to,
+	 * rather than relying solely on CASE/WHEN expressions (which return all rows with
+	 * restricted fields as null).
+	 *
+	 * Returns:
+	 *   null   — user has unconditional access to all items (no filter needed)
+	 *   false  — user has no read permissions at all
+	 *   Filter — conditional filter to AND with the query
+	 */
+	private async getFilesItemFilter(): Promise<Filter | null | false> {
+		if (!this.accountability || this.accountability.admin === true) {
+			return null;
+		}
+
+		const context = { knex: this.knex, schema: this.schema };
+
+		const policies = await fetchPolicies(
+			{ roles: this.accountability.roles, user: this.accountability.user, ip: this.accountability.ip },
+			context,
+		);
+
+		if (policies.length === 0) return false;
+
+		const permissions = await fetchPermissions(
+			{
+				action: 'read',
+				policies,
+				collections: ['directus_files'],
+				accountability: this.accountability,
+			},
+			context,
+		);
+
+		const filesPermissions = permissions.filter(
+			(p) => p.collection === 'directus_files' && p.action === 'read',
+		);
+
+		if (filesPermissions.length === 0) return false;
+
+		// If ANY permission is unconditional (no item-level filter), user can read all items
+		if (filesPermissions.some((p) => !hasItemPermissions(p))) {
+			return null;
+		}
+
+		// All permissions are conditional — combine their filters with _or
+		const conditionalFilters = filesPermissions
+			.map((p) => p.permissions)
+			.filter((p): p is Filter => p !== null && Object.keys(p).length > 0);
+
+		if (conditionalFilters.length === 0) return false;
+		if (conditionalFilters.length === 1) return conditionalFilters[0]!;
+
+		return { _or: conditionalFilters };
 	}
 
 	private zip(options: { folders?: Map<string, string>; files: Pick<File, 'id' | 'folder' | 'filename_download'>[] }) {
@@ -124,18 +186,22 @@ export class AssetsService {
 	}
 
 	async zipFiles(files: string[]) {
+		const itemFilter = await this.getFilesItemFilter();
+
+		if (itemFilter === false) {
+			throw new InvalidPayloadError({ reason: 'No files found in the selected folders tree' });
+		}
+
 		const filesService = new FilesService({
 			schema: this.schema,
 			knex: this.knex,
 			accountability: this.accountability,
 		});
 
+		const baseFilter: Filter = { id: { _in: files } };
+
 		const filesToZip = await filesService.readByQuery({
-			filter: {
-				id: {
-					_in: files,
-				},
-			},
+			filter: itemFilter ? { _and: [baseFilter, itemFilter] } : baseFilter,
 			limit: -1,
 		});
 
@@ -157,18 +223,22 @@ export class AssetsService {
 
 		const folderTree = await foldersService.buildTree(root);
 
+		const itemFilter = await this.getFilesItemFilter();
+
+		if (itemFilter === false) {
+			throw new InvalidPayloadError({ reason: 'No files found in the selected folders tree' });
+		}
+
 		const filesService = new FilesService({
 			schema: this.schema,
 			knex: this.knex,
 			accountability: this.accountability,
 		});
 
+		const baseFilter: Filter = { folder: { _in: Array.from(folderTree.keys()) } };
+
 		const filesToZip = await filesService.readByQuery({
-			filter: {
-				folder: {
-					_in: Array.from(folderTree.keys()),
-				},
-			},
+			filter: itemFilter ? { _and: [baseFilter, itemFilter] } : baseFilter,
 			limit: -1,
 		});
 
