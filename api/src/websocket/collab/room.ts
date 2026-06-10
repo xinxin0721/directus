@@ -14,7 +14,7 @@ import {
 	WS_TYPE,
 } from '@directus/types';
 import { isDetailedUpdateSyntax, isObject } from '@directus/utils';
-import { isEqual, random, uniq } from 'lodash-es';
+import { isEqual, intersection, random, uniq } from 'lodash-es';
 import getDatabase from '../../database/index.js';
 import { useLogger } from '../../logger/index.js';
 import { getSchema } from '../../utils/get-schema.js';
@@ -22,6 +22,7 @@ import { getService } from '../../utils/get-service.js';
 import { isFieldAllowed } from '../../utils/is-field-allowed.js';
 import { Messenger } from './messenger.js';
 import { sanitizePayload } from './payload-permissions.js';
+import { permissionCache } from './permissions-cache.js';
 import { useStore } from './store.js';
 import type { JoinMessage, PermissionClient } from './types.js';
 import { verifyPermissions } from './verify-permissions.js';
@@ -192,6 +193,7 @@ export class Room {
 	initialChanges: Item | undefined;
 	messenger: Messenger;
 	store;
+	dependencies: Set<string> = new Set();
 	onUpdateHandler: (meta: Record<string, any>, context?: any) => Promise<void>;
 	onDeleteHandler: (meta: Record<string, any>, context?: any) => Promise<void>;
 
@@ -325,6 +327,23 @@ export class Room {
 		return [this.collection, this.item, this.version].filter(Boolean).join(':');
 	}
 
+	/**
+	 * Track which collections this room's clients' permission filters depend on.
+	 */
+	addDependencies(deps: string[]) {
+		for (const dep of deps) {
+			const collection = dep.includes(':') ? dep.split(':')[0]! : dep;
+			this.dependencies.add(collection);
+		}
+	}
+
+	/**
+	 * Check if the room depends on a given collection for permission evaluation.
+	 */
+	hasDependency(collection: string): boolean {
+		return this.dependencies.has(collection);
+	}
+
 	async getClients() {
 		return this.store((store) => store.get('clients'));
 	}
@@ -422,6 +441,8 @@ export class Room {
 			schema,
 			knex,
 		});
+
+		this.trackDependencies(client.accountability, 'read');
 
 		this.send(client.uid, {
 			action: ACTION.SERVER.INIT,
@@ -536,6 +557,8 @@ export class Room {
 				knex,
 			});
 
+			this.trackDependencies(client.accountability, 'read');
+
 			if (field && allowedFields !== null && !isFieldAllowed(allowedFields, field)) continue;
 
 			this.send(client.uid, {
@@ -575,6 +598,8 @@ export class Room {
 				schema,
 				knex,
 			});
+
+			this.trackDependencies(client.accountability, 'read');
 
 			const sendFields: string[] = [];
 
@@ -637,6 +662,8 @@ export class Room {
 				knex,
 			});
 
+			this.trackDependencies(client.accountability, 'read');
+
 			if (result.focusedField && allowedFields !== null && !isFieldAllowed(allowedFields, result.focusedField))
 				continue;
 
@@ -648,6 +675,145 @@ export class Room {
 		}
 
 		return true;
+	}
+
+	/**
+	 * Re-check permissions for all clients in the room after a permission-relevant change.
+	 *
+	 * 1. Evicts clients who lost read access entirely (sends error + force-leave)
+	 * 2. For remaining clients, cleans up pending changes for fields they can no longer read or update
+	 * 3. Cleans up focuses for fields clients can no longer read
+	 * 4. Notifies remaining clients about evicted users and discarded fields
+	 */
+	async revalidate(): Promise<void> {
+		const schema = await getSchema();
+		const knex = getDatabase();
+
+		const { clients, changes, focuses } = await this.store(async (store) => ({
+			clients: (await store.get('clients')) as RoomClient[],
+			changes: (await store.get('changes')) as Record<string, unknown>,
+			focuses: (await store.get('focuses')) as Record<ClientID, string>,
+		}));
+
+		if (clients.length === 0) return;
+
+		const evictedClients: ClientID[] = [];
+
+		// Phase 1: Check read access for each client, evict those who lost it
+		for (const client of clients) {
+			const readFields = await verifyPermissions(
+				client.accountability,
+				this.collection,
+				this.item,
+				'read',
+				{ schema, knex },
+			);
+
+			this.trackDependencies(client.accountability, 'read');
+
+			if (readFields === null || readFields.length === 0) {
+				evictedClients.push(client.uid);
+			}
+		}
+
+		for (const uid of evictedClients) {
+			this.messenger.sendError(uid, {
+				type: WS_TYPE.COLLAB,
+				action: ACTION.SERVER.ERROR,
+				code: ErrorCode.Forbidden,
+				message: 'No permission to access item or it does not exist',
+			});
+
+			await this.leave(uid);
+		}
+
+		// Phase 2: For remaining clients, check field-level access and clean up
+		const remainingClients = clients.filter((c) => !evictedClients.includes(c.uid));
+
+		if (remainingClients.length === 0) return;
+
+		// Collect fields that should be discarded from shared state
+		const fieldsToDiscard = new Set<string>();
+
+		for (const field of Object.keys(changes)) {
+			let anyClientCanAccess = false;
+
+			for (const client of remainingClients) {
+				const [readFields, updateFields] = await Promise.all([
+					verifyPermissions(client.accountability, this.collection, this.item, 'read', { schema, knex }),
+					verifyPermissions(client.accountability, this.collection, this.item, 'update', { schema, knex }),
+				]);
+
+				this.trackDependencies(client.accountability, 'read');
+				this.trackDependencies(client.accountability, 'update');
+
+				const allowedFields = intersectAllowedFields(readFields, updateFields);
+
+				if (isFieldAllowedOrWildcard(allowedFields, field)) {
+					anyClientCanAccess = true;
+					break;
+				}
+			}
+
+			if (!anyClientCanAccess) {
+				fieldsToDiscard.add(field);
+			}
+		}
+
+		// Phase 2b: Clean up focuses for fields clients can no longer read
+		for (const client of remainingClients) {
+			const focusedField = focuses[client.uid];
+
+			if (focusedField) {
+				const readFields = await verifyPermissions(
+					client.accountability,
+					this.collection,
+					this.item,
+					'read',
+					{ schema, knex },
+				);
+
+				if (readFields !== null && !isFieldAllowed(readFields, focusedField)) {
+					await this.focus({ uid: client.uid, accountability: client.accountability }, null);
+				}
+			}
+		}
+
+		// Phase 3: Remove discarded fields from shared state and notify
+		if (fieldsToDiscard.size > 0) {
+			await this.store(async (store) => {
+				const currentChanges = await store.get('changes');
+
+				for (const field of fieldsToDiscard) {
+					delete currentChanges[field];
+				}
+
+				await store.set('changes', currentChanges);
+			});
+
+			const discardFieldList = Array.from(fieldsToDiscard);
+
+			for (const client of remainingClients) {
+				this.send(client.uid, {
+					action: ACTION.SERVER.DISCARD,
+					fields: discardFieldList,
+				});
+			}
+		}
+	}
+
+	/**
+	 * Track permission cache dependencies for a client's accountability.
+	 */
+	private trackDependencies(accountability: Accountability, action: string) {
+		const deps = permissionCache.getDependencies(
+			accountability,
+			this.collection,
+			String(this.item),
+			action,
+		);
+
+		if (deps) this.addDependencies(deps);
 	}
 
 	async sendAll(message: BaseServerMessage) {
@@ -738,4 +904,29 @@ export class Room {
 
 export function getRoomHash(collection: string, item: PrimaryKey | null, version: string | null) {
 	return createHash('sha256').update([collection, item, version].join('-')).digest('hex');
+}
+
+/**
+ * Intersect read and update allowed fields (mirrors CollabHandler.getAllowedFields logic).
+ * Returns null if either is null (item doesn't exist).
+ */
+function intersectAllowedFields(
+	read: string[] | null,
+	update: string[] | null,
+): string[] | null {
+	if (read === null && update === null) return null;
+	if (read === null) return update;
+	if (update === null) return read;
+	if (read.includes('*') && update.includes('*')) return ['*'];
+	if (read.includes('*')) return update;
+	if (update.includes('*')) return read;
+	return intersection(read, update);
+}
+
+/**
+ * Check if a field is allowed, treating null as "all fields allowed".
+ */
+function isFieldAllowedOrWildcard(allowedFields: string[] | null, field: string): boolean {
+	if (allowedFields === null) return true;
+	return isFieldAllowed(allowedFields, field);
 }

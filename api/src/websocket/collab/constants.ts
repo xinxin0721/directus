@@ -11,3 +11,17 @@ export const IRRELEVANT_COLLECTIONS = [
 	'directus_sessions',
 	'directus_shares',
 ];
+
+/**
+ * System collections that affect permissions/schema.
+ * Changes to these require revalidation of ALL active collaborative editing rooms.
+ */
+export const PERMISSION_SYSTEM_COLLECTIONS = [
+	'directus_roles',
+	'directus_permissions',
+	'directus_policies',
+	'directus_access',
+	'directus_fields',
+	'directus_relations',
+	'directus_collections',
+];

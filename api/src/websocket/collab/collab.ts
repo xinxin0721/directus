@@ -12,7 +12,7 @@ import { getSchema } from '../../utils/get-schema.js';
 import { isFieldAllowed } from '../../utils/is-field-allowed.js';
 import { type ScheduledJob, scheduleSynchronizedJob } from '../../utils/schedule.js';
 import { getMessageType } from '../utils/message.js';
-import { IRRELEVANT_COLLECTIONS } from './constants.js';
+import { IRRELEVANT_COLLECTIONS, PERMISSION_SYSTEM_COLLECTIONS } from './constants.js';
 import { Messenger } from './messenger.js';
 import { validateChanges } from './payload-permissions.js';
 import { RoomManager } from './room.js';
@@ -128,7 +128,23 @@ export class CollabHandler {
 					}
 
 					// Skip irrelevant collections and actions early
-					if (event.action === 'create' || IRRELEVANT_COLLECTIONS.includes(event.collection)) {
+					if (IRRELEVANT_COLLECTIONS.includes(event.collection)) {
+						return;
+					}
+
+					// Permission system collection changes → revalidate ALL rooms
+					if (PERMISSION_SYSTEM_COLLECTIONS.includes(event.collection)) {
+						useLogger().debug(
+							`[Collab] [Node ${this.messenger.uid}] Permission system change (${event.collection}), revalidating all rooms`,
+						);
+
+						const rooms = Object.values(this.roomManager.rooms);
+						await Promise.all(rooms.map((room) => room.revalidate()));
+						return;
+					}
+
+					// Skip create events for user data collections
+					if (event.action === 'create') {
 						return;
 					}
 
@@ -161,29 +177,49 @@ export class CollabHandler {
 							return keys.some((key) => String(key) === String(room.item));
 						});
 
-						if (roomsToUpdate.length === 0) return;
+						if (roomsToUpdate.length > 0) {
+							await Promise.all(
+								roomsToUpdate.map(async (room) => {
+									let relevantKeys: any[];
 
-						await Promise.all(
-							roomsToUpdate.map(async (room) => {
-								let relevantKeys: any[];
+									if (room.version) {
+										relevantKeys = [room.version];
+									} else if (room.item) {
+										relevantKeys = [room.item];
+									} else {
+										relevantKeys = keys;
+									}
 
-								if (room.version) {
-									relevantKeys = [room.version];
-								} else if (room.item) {
-									relevantKeys = [room.item];
-								} else {
-									relevantKeys = keys;
-								}
+									const singleKeyedEvent = { ...event, keys: relevantKeys };
 
-								const singleKeyedEvent = { ...event, keys: relevantKeys };
+									if (event.action === 'delete') {
+										await room.onDeleteHandler(singleKeyedEvent);
+									} else {
+										await room.onUpdateHandler(singleKeyedEvent);
+									}
+								}),
+							);
 
-								if (event.action === 'delete') {
-									await room.onDeleteHandler(singleKeyedEvent);
-								} else {
-									await room.onUpdateHandler(singleKeyedEvent);
-								}
-							}),
+							// Revalidate directly matched rooms after update (onUpdateHandler reconciles data but doesn't recheck permissions)
+							if (event.action === 'update') {
+								await Promise.all(roomsToUpdate.map((room) => room.revalidate()));
+							}
+						}
+
+						// Dependency-based revalidation for rooms not directly matching the changed collection
+						const directMatchUids = new Set(roomsToUpdate.map((r) => r.uid));
+
+						const roomsToRevalidate = Object.values(this.roomManager.rooms).filter(
+							(room) => !directMatchUids.has(room.uid) && room.hasDependency(event.collection),
 						);
+
+						if (roomsToRevalidate.length > 0) {
+							useLogger().debug(
+								`[Collab] [Node ${this.messenger.uid}] Dependency-based revalidation for ${roomsToRevalidate.length} rooms due to ${event.collection} change`,
+							);
+
+							await Promise.all(roomsToRevalidate.map((room) => room.revalidate()));
+						}
 					}
 				})
 				.catch((err) => {

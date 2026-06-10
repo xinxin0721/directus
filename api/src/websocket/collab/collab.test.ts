@@ -847,7 +847,16 @@ describe('CollabHandler', () => {
 		});
 
 		test('normalizes single "key" into "keys" array', async () => {
-			const mockRoom = { onUpdateHandler: vi.fn(), uid: 'room-uid', collection: 'articles', item: 1, version: null };
+			const mockRoom = {
+				onUpdateHandler: vi.fn(),
+				revalidate: vi.fn(),
+				hasDependency: vi.fn().mockReturnValue(false),
+				uid: 'room-uid',
+				collection: 'articles',
+				item: 1,
+				version: null,
+			};
+
 			handler.roomManager.rooms['articles_1_null'] = mockRoom as any;
 
 			await busCallback({
@@ -864,7 +873,16 @@ describe('CollabHandler', () => {
 		});
 
 		test('normalizes "payload" into "keys" for delete actions', async () => {
-			const mockRoom = { onDeleteHandler: vi.fn(), uid: 'room-uid', collection: 'articles', item: 1, version: null };
+			const mockRoom = {
+				onDeleteHandler: vi.fn(),
+				revalidate: vi.fn(),
+				hasDependency: vi.fn().mockReturnValue(false),
+				uid: 'room-uid',
+				collection: 'articles',
+				item: 1,
+				version: null,
+			};
+
 			handler.roomManager.rooms['articles_1_null'] = mockRoom as any;
 
 			await busCallback({
@@ -881,8 +899,21 @@ describe('CollabHandler', () => {
 		});
 
 		test('forwards version updates to all versioned rooms', async () => {
-			const mockRoom1 = { version: 'v1', onUpdateHandler: vi.fn(), uid: 'room-1' };
-			const mockRoom2 = { version: 'v2', onUpdateHandler: vi.fn(), uid: 'room-2' };
+			const mockRoom1 = {
+				version: 'v1',
+				onUpdateHandler: vi.fn(),
+				revalidate: vi.fn(),
+				hasDependency: vi.fn().mockReturnValue(false),
+				uid: 'room-1',
+			};
+
+			const mockRoom2 = {
+				version: 'v2',
+				onUpdateHandler: vi.fn(),
+				revalidate: vi.fn(),
+				hasDependency: vi.fn().mockReturnValue(false),
+				uid: 'room-2',
+			};
 
 			handler.roomManager.rooms['room1'] = mockRoom1 as any;
 			handler.roomManager.rooms['room2'] = mockRoom2 as any;
@@ -1125,6 +1156,8 @@ describe('CollabHandler', () => {
 				uid: `articles_${id}_undefined`,
 				collection: 'articles',
 				item: id,
+				revalidate: vi.fn(),
+				hasDependency: vi.fn().mockReturnValue(false),
 				onDeleteHandler: vi.fn().mockImplementation(async (event: any) => {
 					// Simulate variable delay
 					if (id === 1) await new Promise((r) => setTimeout(r, 50));

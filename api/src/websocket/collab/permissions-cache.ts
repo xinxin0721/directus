@@ -2,7 +2,7 @@ import { useEnv } from '@directus/env';
 import type { Accountability } from '@directus/types';
 import { LRUMapWithDelete } from 'mnemonist';
 import { useBus } from '../../bus/index.js';
-import { IRRELEVANT_COLLECTIONS } from './constants.js';
+import { IRRELEVANT_COLLECTIONS, PERMISSION_SYSTEM_COLLECTIONS } from './constants.js';
 
 const env = useEnv();
 
@@ -45,17 +45,7 @@ export class PermissionCache {
 		const affectedKeys = new Set<CacheKey>();
 
 		// System Invalidation (Roles, Permissions, Policies, Schema)
-		if (
-			[
-				'directus_roles',
-				'directus_permissions',
-				'directus_policies',
-				'directus_access',
-				'directus_fields',
-				'directus_relations',
-				'directus_collections',
-			].includes(collection)
-		) {
+		if (PERMISSION_SYSTEM_COLLECTIONS.includes(collection)) {
 			this.clear();
 			return;
 		}
@@ -129,6 +119,32 @@ export class PermissionCache {
 	): string[] | null | undefined {
 		const key = this.getCacheKey(accountability, collection, item, action);
 		return this.cache.get(key);
+	}
+
+	/**
+	 * Get the dependency tags stored for a given cache key.
+	 * Returns undefined if the entry is not cached.
+	 * Used by Room to track which collections affect its clients' permissions.
+	 */
+	getDependencies(
+		accountability: Accountability,
+		collection: string,
+		item: string | null,
+		action: string,
+	): string[] | undefined {
+		const key = this.getCacheKey(accountability, collection, item, action);
+		const keyTags = this.keyTags.get(key);
+		if (!keyTags) return undefined;
+
+		const deps: string[] = [];
+
+		for (const tag of keyTags) {
+			if (tag.startsWith('dependency:')) {
+				deps.push(tag.slice('dependency:'.length));
+			}
+		}
+
+		return deps.length > 0 ? deps : undefined;
 	}
 
 	/**
