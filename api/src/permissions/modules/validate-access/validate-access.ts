@@ -42,7 +42,7 @@ export async function validateAccess(options: ValidateAccessOptions, context: Co
 	}
 
 	if (!access) {
-		if (options.fields?.length ?? 0 > 0) {
+		if ((options.fields?.length ?? 0) > 0) {
 			throw new ForbiddenError({
 				reason: `You don't have permissions to perform "${options.action}" for the field(s) ${options
 					.fields!.map((field) => `"${field}"`)
