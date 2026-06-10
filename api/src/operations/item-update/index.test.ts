@@ -4,9 +4,10 @@ import config from './index.js';
 
 vi.mock('../../services/items.js', () => {
 	const ItemsService = vi.fn();
-	ItemsService.prototype.updateByQuery = vi.fn();
+	ItemsService.prototype.readByQuery = vi.fn().mockResolvedValue([]);
 	ItemsService.prototype.updateOne = vi.fn();
 	ItemsService.prototype.updateMany = vi.fn();
+	ItemsService.prototype.updateBatch = vi.fn();
 	return { ItemsService };
 });
 
@@ -19,7 +20,11 @@ const testPayload = {};
 const testId = '00000000-0000-0000-0000-000000000000';
 const testAccountability = { user: testId, role: testId };
 
-const getSchema = vi.fn().mockResolvedValue({});
+const getSchema = vi.fn().mockResolvedValue({
+	collections: {
+		[testCollection]: { primary: 'id' },
+	},
+});
 
 describe('Operations / Item Update', () => {
 	afterEach(() => {
@@ -40,7 +45,7 @@ describe('Operations / Item Update', () => {
 
 		expect(vi.mocked(ItemsService)).toHaveBeenCalledWith(
 			testCollection,
-			expect.objectContaining({ schema: {}, accountability: expected, knex: undefined }),
+			expect.objectContaining({ accountability: expected, knex: undefined }),
 		);
 	});
 
@@ -51,48 +56,70 @@ describe('Operations / Item Update', () => {
 		);
 
 		expect(result).toBe(null);
-		expect(vi.mocked(ItemsService).prototype.updateByQuery).not.toHaveBeenCalled();
+		expect(vi.mocked(ItemsService).prototype.readByQuery).not.toHaveBeenCalled();
 		expect(vi.mocked(ItemsService).prototype.updateOne).not.toHaveBeenCalled();
 		expect(vi.mocked(ItemsService).prototype.updateMany).not.toHaveBeenCalled();
 	});
 
-	test.each([undefined, []])('should call updateByQuery with correct query when key is $payload', async (key) => {
+	test.each([undefined, []])('should use readByQuery + updateMany when key is %s', async (key) => {
 		const query = { limit: -1 };
+		const mockItems = [{ id: '1' }, { id: '2' }];
+		vi.mocked(ItemsService).prototype.readByQuery.mockResolvedValueOnce(mockItems);
 
 		await config.handler(
 			{ collection: testCollection, payload: testPayload, query, key } as any,
 			{ accountability: testAccountability, getSchema } as any,
 		);
 
-		expect(vi.mocked(ItemsService).prototype.updateByQuery).toHaveBeenCalledWith(query, testPayload, expect.anything());
+		expect(vi.mocked(ItemsService).prototype.readByQuery).toHaveBeenCalledWith(
+			expect.objectContaining({ fields: ['id'] }),
+		);
+		expect(vi.mocked(ItemsService).prototype.updateMany).toHaveBeenCalledWith(
+			['1', '2'], testPayload, expect.anything(),
+		);
 		expect(vi.mocked(ItemsService).prototype.updateOne).not.toHaveBeenCalled();
+	});
+
+	test('should return empty array when readByQuery returns no items', async () => {
+		vi.mocked(ItemsService).prototype.readByQuery.mockResolvedValueOnce([]);
+
+		const result = await config.handler(
+			{ collection: testCollection, payload: testPayload, query: { limit: -1 } } as any,
+			{ accountability: testAccountability, getSchema } as any,
+		);
+
+		expect(result).toEqual([]);
 		expect(vi.mocked(ItemsService).prototype.updateMany).not.toHaveBeenCalled();
 	});
 
-	test('should emit events for updateByQuery when true', async () => {
+	test('should emit events for readByQuery + updateMany when true', async () => {
 		const query = { limit: -1 };
+		const mockItems = [{ id: '1' }];
+		vi.mocked(ItemsService).prototype.readByQuery.mockResolvedValueOnce(mockItems);
 
 		await config.handler(
 			{ collection: testCollection, payload: testPayload, query, emitEvents: true } as any,
 			{ accountability: testAccountability, getSchema } as any,
 		);
 
-		expect(vi.mocked(ItemsService).prototype.updateByQuery).toHaveBeenCalledWith(query, testPayload, {
-			emitEvents: true,
-		});
+		expect(vi.mocked(ItemsService).prototype.updateMany).toHaveBeenCalledWith(
+			['1'], testPayload, { emitEvents: true },
+		);
 	});
 
-	test.each([undefined, false])('should not emit events for updateByQuery when %s', async (emitEvents) => {
+	test.each([undefined, false])('should not emit events for readByQuery + updateMany when %s', async (emitEvents) => {
 		const query = { limit: -1 };
+		const mockItems = [{ id: '1' }];
+		vi.mocked(ItemsService).prototype.readByQuery.mockResolvedValueOnce(mockItems);
 
 		await config.handler(
 			{ collection: testCollection, payload: testPayload, query, emitEvents } as any,
 			{ accountability: testAccountability, getSchema } as any,
 		);
 
-		expect(vi.mocked(ItemsService).prototype.updateByQuery).toHaveBeenCalledWith(query, testPayload, {
-			emitEvents: false,
-		});
+		expect(vi.mocked(ItemsService).prototype.updateMany).toHaveBeenCalledWith(
+			['1'], testPayload, { emitEvents: false },
+		);
 	});
 
 	test.each([1, [1]])('should call updateOne when key is $payload', async (key) => {
@@ -101,7 +128,7 @@ describe('Operations / Item Update', () => {
 			{ accountability: testAccountability, getSchema } as any,
 		);
 
-		expect(vi.mocked(ItemsService).prototype.updateByQuery).not.toHaveBeenCalled();
+		expect(vi.mocked(ItemsService).prototype.readByQuery).not.toHaveBeenCalled();
 		expect(vi.mocked(ItemsService).prototype.updateOne).toHaveBeenCalled();
 		expect(vi.mocked(ItemsService).prototype.updateMany).not.toHaveBeenCalled();
 	});
@@ -134,7 +161,7 @@ describe('Operations / Item Update', () => {
 			{ accountability: testAccountability, getSchema } as any,
 		);
 
-		expect(vi.mocked(ItemsService).prototype.updateByQuery).not.toHaveBeenCalled();
+		expect(vi.mocked(ItemsService).prototype.readByQuery).not.toHaveBeenCalled();
 		expect(vi.mocked(ItemsService).prototype.updateOne).not.toHaveBeenCalled();
 		expect(vi.mocked(ItemsService).prototype.updateMany).toHaveBeenCalled();
 	});
@@ -159,5 +186,18 @@ describe('Operations / Item Update', () => {
 		);
 
 		expect(vi.mocked(ItemsService).prototype.updateMany).toHaveBeenCalledWith(keys, testPayload, { emitEvents: false });
+	});
+
+	test('should call updateBatch when payload is an array', async () => {
+		const batchPayload = [{ id: '1', name: 'a' }, { id: '2', name: 'b' }];
+
+		await config.handler(
+			{ collection: testCollection, payload: batchPayload } as any,
+			{ accountability: testAccountability, getSchema } as any,
+		);
+
+		expect(vi.mocked(ItemsService).prototype.updateBatch).toHaveBeenCalledWith(batchPayload, expect.anything());
+		expect(vi.mocked(ItemsService).prototype.readByQuery).not.toHaveBeenCalled();
+		expect(vi.mocked(ItemsService).prototype.updateOne).not.toHaveBeenCalled();
 	});
 });

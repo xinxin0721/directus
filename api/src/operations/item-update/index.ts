@@ -54,7 +54,13 @@ export default defineOperationApi<Options>({
 		if (Array.isArray(payloadObject)) {
 			result = await itemsService.updateBatch(payloadObject, { emitEvents: !!emitEvents });
 		} else if (!key || (Array.isArray(key) && key.length === 0)) {
-			result = await itemsService.updateByQuery(sanitizedQueryObject, payloadObject, { emitEvents: !!emitEvents });
+			const primaryKeyField = schema.collections[collection]!.primary;
+			const readQuery = { ...sanitizedQueryObject, fields: [primaryKeyField] };
+			const items = await itemsService.readByQuery(readQuery);
+			const keys = items.map((item: Record<string, any>) => item[primaryKeyField]).filter((pk: any) => pk);
+			result = keys.length > 0
+				? await itemsService.updateMany(keys, payloadObject, { emitEvents: !!emitEvents })
+				: [];
 		} else {
 			const keys = toArray(key);
 

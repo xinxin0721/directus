@@ -42,7 +42,13 @@ export default defineOperationApi<Options>({
 		let result: PrimaryKey | PrimaryKey[] | null;
 
 		if (!key || (Array.isArray(key) && key.length === 0)) {
-			result = await itemsService.deleteByQuery(sanitizedQueryObject, { emitEvents: !!emitEvents });
+			const primaryKeyField = schema.collections[collection]!.primary;
+			const readQuery = { ...sanitizedQueryObject, fields: [primaryKeyField] };
+			const items = await itemsService.readByQuery(readQuery);
+			const keys = items.map((item: Record<string, any>) => item[primaryKeyField]).filter((pk: any) => pk);
+			result = keys.length > 0
+				? await itemsService.deleteMany(keys, { emitEvents: !!emitEvents })
+				: [];
 		} else {
 			const keys = toArray(key);
 

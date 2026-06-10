@@ -4,13 +4,17 @@ import config from './index.js';
 
 vi.mock('../../services/items.js', () => {
 	const ItemsService = vi.fn();
-	ItemsService.prototype.deleteByQuery = vi.fn();
+	ItemsService.prototype.readByQuery = vi.fn().mockResolvedValue([]);
 	ItemsService.prototype.deleteOne = vi.fn();
 	ItemsService.prototype.deleteMany = vi.fn();
 	return { ItemsService };
 });
 
-const getSchema = vi.fn().mockResolvedValue({});
+const getSchema = vi.fn().mockResolvedValue({
+	collections: {
+		[testCollection]: { primary: 'id' },
+	},
+});
 
 vi.mock('../../utils/get-accountability-for-role.js', () => ({
 	getAccountabilityForRole: vi.fn((role: string | null, _context) => Promise.resolve(role)),
@@ -40,7 +44,7 @@ describe('Operations / Item Delete', () => {
 
 		expect(ItemsService).toHaveBeenCalledWith(
 			testCollection,
-			expect.objectContaining({ schema: {}, accountability: expected, knex: undefined }),
+			expect.objectContaining({ accountability: expected, knex: undefined }),
 		);
 	});
 
@@ -50,36 +54,67 @@ describe('Operations / Item Delete', () => {
 			{ accountability: testAccountability, getSchema } as any,
 		);
 
-		expect(ItemsService.prototype.deleteByQuery).toHaveBeenCalledWith({}, expect.anything());
+		expect(ItemsService.prototype.readByQuery).toHaveBeenCalledWith(
+			expect.objectContaining({ fields: ['id'] }),
+		);
 	});
 
-	test.each([undefined, []])('should call deleteByQuery with correct query when key is $payload', async (key) => {
+	test.each([undefined, []])('should use readByQuery + deleteMany when key is %s', async (key) => {
+		const mockItems = [{ id: '1' }, { id: '2' }];
+		vi.mocked(ItemsService).prototype.readByQuery.mockResolvedValueOnce(mockItems);
+
 		await config.handler(
 			{ collection: testCollection, query: testQuery, key } as any,
 			{ accountability: testAccountability, getSchema } as any,
 		);
 
-		expect(ItemsService.prototype.deleteByQuery).toHaveBeenCalledWith(testQuery, expect.anything());
+		expect(ItemsService.prototype.readByQuery).toHaveBeenCalledWith(
+			expect.objectContaining({ fields: ['id'] }),
+		);
+		expect(ItemsService.prototype.deleteMany).toHaveBeenCalledWith(
+			['1', '2'], expect.anything(),
+		);
 		expect(ItemsService.prototype.deleteOne).not.toHaveBeenCalled();
+	});
+
+	test('should return empty array when readByQuery returns no items', async () => {
+		vi.mocked(ItemsService).prototype.readByQuery.mockResolvedValueOnce([]);
+
+		const result = await config.handler(
+			{ collection: testCollection, query: testQuery } as any,
+			{ accountability: testAccountability, getSchema } as any,
+		);
+
+		expect(result).toEqual([]);
 		expect(ItemsService.prototype.deleteMany).not.toHaveBeenCalled();
 	});
 
-	test('should emit events for deleteByQuery when true', async () => {
+	test('should emit events for readByQuery + deleteMany when true', async () => {
+		const mockItems = [{ id: '1' }];
+		vi.mocked(ItemsService).prototype.readByQuery.mockResolvedValueOnce(mockItems);
+
 		await config.handler(
 			{ collection: testCollection, query: testQuery, emitEvents: true } as any,
 			{ accountability: testAccountability, getSchema } as any,
 		);
 
-		expect(ItemsService.prototype.deleteByQuery).toHaveBeenCalledWith(testQuery, { emitEvents: true });
+		expect(ItemsService.prototype.deleteMany).toHaveBeenCalledWith(
+			['1'], { emitEvents: true },
+		);
 	});
 
-	test.each([undefined, false])('should not emit events for deleteByQuery when %s', async (emitEvents) => {
+	test.each([undefined, false])('should not emit events for readByQuery + deleteMany when %s', async (emitEvents) => {
+		const mockItems = [{ id: '1' }];
+		vi.mocked(ItemsService).prototype.readByQuery.mockResolvedValueOnce(mockItems);
+
 		await config.handler(
 			{ collection: testCollection, query: testQuery, emitEvents } as any,
 			{ accountability: testAccountability, getSchema } as any,
 		);
 
-		expect(ItemsService.prototype.deleteByQuery).toHaveBeenCalledWith(testQuery, { emitEvents: false });
+		expect(ItemsService.prototype.deleteMany).toHaveBeenCalledWith(
+			['1'], { emitEvents: false },
+		);
 	});
 
 	test.each([1, [1]])('should call deleteOne when key is $payload', async (key) => {
@@ -88,7 +123,7 @@ describe('Operations / Item Delete', () => {
 			{ accountability: testAccountability, getSchema } as any,
 		);
 
-		expect(ItemsService.prototype.deleteByQuery).not.toHaveBeenCalled();
+		expect(ItemsService.prototype.readByQuery).not.toHaveBeenCalled();
 		expect(ItemsService.prototype.deleteOne).toHaveBeenCalled();
 		expect(ItemsService.prototype.deleteMany).not.toHaveBeenCalled();
 	});
@@ -121,7 +156,7 @@ describe('Operations / Item Delete', () => {
 			{ accountability: testAccountability, getSchema } as any,
 		);
 
-		expect(ItemsService.prototype.deleteByQuery).not.toHaveBeenCalled();
+		expect(ItemsService.prototype.readByQuery).not.toHaveBeenCalled();
 		expect(ItemsService.prototype.deleteOne).not.toHaveBeenCalled();
 		expect(ItemsService.prototype.deleteMany).toHaveBeenCalled();
 	});
