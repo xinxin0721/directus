@@ -73,9 +73,10 @@ export function extractPathsFromQuery(query: Query) {
 
 	if (query.group) {
 		for (const field of query.group) {
-			// Grouping doesn't currently support grouping on nested fields, but it doesn't hurt to
-			// standardize it in the validation layer
-			paths.push(field.split('.'));
+			// Group fields can use aliases, resolve them before permission checks
+			const stripped = field.startsWith('-') ? field.substring(1) : field;
+			const resolved = query.alias?.[stripped] ?? stripped;
+			paths.push(resolved.split('.'));
 		}
 	}
 

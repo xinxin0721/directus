@@ -19,10 +19,12 @@ export function extractFieldsFromChildren(
 		info.fields.add(getUnaliasedFieldKey(child));
 
 		if (child.type === 'a2o') {
+			const unaliasedKey = getUnaliasedFieldKey(child);
+
 			for (const [collection, children] of Object.entries(child.children)) {
 				extractFieldsFromChildren(collection, children, fieldMap, schema, [
 					...path,
-					formatA2oKey(child.fieldKey, collection),
+					formatA2oKey(unaliasedKey, collection),
 				]);
 			}
 
@@ -30,32 +32,38 @@ export function extractFieldsFromChildren(
 				for (const [collection, query] of Object.entries(child.query)) {
 					extractFieldsFromQuery(collection, query, fieldMap, schema, [
 						...path,
-						formatA2oKey(child.fieldKey, collection),
+						formatA2oKey(unaliasedKey, collection),
 					]);
 				}
 			}
 		} else if (child.type === 'm2o') {
+			const unaliasedKey = getUnaliasedFieldKey(child);
+
 			extractFieldsFromChildren(child.relation.related_collection!, child.children, fieldMap, schema, [
 				...path,
-				child.fieldKey,
+				unaliasedKey,
 			]);
 
 			extractFieldsFromQuery(child.relation.related_collection!, child.query, fieldMap, schema, [
 				...path,
-				child.fieldKey,
+				unaliasedKey,
 			]);
 		} else if (child.type === 'o2m') {
+			const unaliasedKey = getUnaliasedFieldKey(child);
+
 			extractFieldsFromChildren(child.relation.collection!, child.children, fieldMap, schema, [
 				...path,
-				child.fieldKey,
+				unaliasedKey,
 			]);
 
-			extractFieldsFromQuery(child.relation.collection!, child.query, fieldMap, schema, [...path, child.fieldKey]);
+			extractFieldsFromQuery(child.relation.collection!, child.query, fieldMap, schema, [...path, unaliasedKey]);
 		} else if (child.type === 'functionField') {
+			const unaliasedKey = getUnaliasedFieldKey(child);
+
 			// functionFields operate on a related o2m collection, we have to make sure we include a
 			// no-field read check to the related collection
-			extractFieldsFromChildren(child.relatedCollection, [], fieldMap, schema, [...path, child.fieldKey]);
-			extractFieldsFromQuery(child.relatedCollection, child.query, fieldMap, schema, [...path, child.fieldKey]);
+			extractFieldsFromChildren(child.relatedCollection, [], fieldMap, schema, [...path, unaliasedKey]);
+			extractFieldsFromQuery(child.relatedCollection, child.query, fieldMap, schema, [...path, unaliasedKey]);
 		}
 	}
 }

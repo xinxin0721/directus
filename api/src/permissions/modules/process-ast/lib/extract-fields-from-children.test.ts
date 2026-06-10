@@ -358,7 +358,7 @@ describe('functionField', () => {
 			createFieldMap({
 				other: new Map([
 					['', { collection: 'test-collection', fields: new Set(['test-field-name-a']) }],
-					['year(test-field-key-a)', { collection: 'test-related-collection', fields: new Set([]) }],
+					['test-field-name-a', { collection: 'test-related-collection', fields: new Set([]) }],
 				]),
 			}),
 		);
@@ -385,11 +385,9 @@ describe('functionField', () => {
 			createFieldMap({
 				other: new Map([
 					['', { collection: 'test-collection', fields: new Set(['test-field-name-a']) }],
-					['year(test-field-key-a)', { collection: 'test-related-collection', fields: new Set() }],
+					['test-field-name-a', { collection: 'test-related-collection', fields: new Set() }],
 				]),
-				read: new Map([
-					['year(test-field-key-a)', { collection: 'test-related-collection', fields: new Set(['rating']) }],
-				]),
+				read: new Map([['test-field-name-a', { collection: 'test-related-collection', fields: new Set(['rating']) }]]),
 			}),
 		);
 	});
