@@ -133,11 +133,9 @@ const {
 const {
 	comparisonModalActive,
 	comparableVersion,
-	confirmOverwriteActive,
 	onVersionPublishCompare,
 	onVersionPublishConfirm,
 	onVersionPublishWithoutReview,
-	confirmOverwrite,
 } = usePublishActions();
 
 async function onVersionDelete(versionId: PrimaryKey) {
@@ -785,8 +783,6 @@ function useItemNavigation() {
 
 function usePublishActions() {
 	const comparisonModalActive = ref(false);
-	const confirmOverwriteActive = ref(false);
-	const pendingOverwriteHash = ref<string | null>(null);
 	const quitAfterPublish = ref(false);
 
 	const comparableVersion = computed(() => {
@@ -845,6 +841,16 @@ function usePublishActions() {
 
 			finalizePublishedItem();
 		} catch (error) {
+			if (error && typeof error === 'object' && 'versionDrift' in error) {
+				notificationsStore.add({
+					title: t('published_item_has_changed'),
+					text: t('published_item_has_changed_copy'),
+					type: 'warning',
+					icon: 'warning',
+				});
+				return;
+			}
+
 			handleVersionGone(error);
 		} finally {
 			comparisonModalActive.value = false;
@@ -874,34 +880,16 @@ function usePublishActions() {
 			finalizePublishedItem();
 		} catch (error) {
 			if (error && typeof error === 'object' && 'versionDrift' in error) {
-				pendingOverwriteHash.value = (error as unknown as { mainHash: string }).mainHash;
-				confirmOverwriteActive.value = true;
+				notificationsStore.add({
+					title: t('published_item_has_changed'),
+					text: t('published_item_has_changed_copy'),
+					type: 'warning',
+					icon: 'warning',
+				});
 				return;
 			}
 
 			handleVersionGone(error);
-		}
-	}
-
-	async function confirmOverwrite() {
-		if (!currentVersion.value || currentVersion.value.id === '+') return;
-		if (!pendingOverwriteHash.value) return;
-
-		const version = currentVersion.value as ContentVersionWithType;
-		const mainHash = pendingOverwriteHash.value;
-
-		try {
-			const newItemKey = await publishVersion(version.id, { mainHash });
-			if (!newItemKey) return;
-
-			if (deleteVersionsAllowed.value) await deleteVersion(version.id);
-
-			finalizePublishedItem();
-		} catch (error) {
-			handleVersionGone(error);
-		} finally {
-			confirmOverwriteActive.value = false;
-			pendingOverwriteHash.value = null;
 		}
 	}
 
@@ -934,11 +922,9 @@ function usePublishActions() {
 	return {
 		comparisonModalActive,
 		comparableVersion,
-		confirmOverwriteActive,
 		onVersionPublishCompare,
 		onVersionPublishConfirm,
 		onVersionPublishWithoutReview,
-		confirmOverwrite,
 	};
 }
 
@@ -1296,21 +1282,6 @@ function useAutoSwitchToDraft() {
 			@publish="onVersionPublishConfirm"
 			@cancel="comparisonModalActive = false"
 		/>
-
-		<VDialog v-model="confirmOverwriteActive" @esc="confirmOverwriteActive = false" @apply="confirmOverwrite">
-			<VCard>
-				<VCardTitle>{{ $t('published_item_has_changed') }}</VCardTitle>
-				<VCardText>{{ $t('published_item_has_changed_copy') }}</VCardText>
-				<VCardActions>
-					<VButton secondary @click="confirmOverwriteActive = false">
-						{{ $t('cancel') }}
-					</VButton>
-					<VButton :loading="publishVersionLoading" @click="confirmOverwrite">
-						{{ $t('publish_anyway') }}
-					</VButton>
-				</VCardActions>
-			</VCard>
-		</VDialog>
 
 		<VDialog v-model="confirmLeave" @esc="confirmLeave = false" @apply="discardAndLeave">
 			<VCard v-if="!connected || collabUsers.length <= 1">

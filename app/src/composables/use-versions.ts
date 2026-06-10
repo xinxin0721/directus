@@ -207,12 +207,7 @@ export function useVersions(collection: Ref<string>, isSingleton: Ref<boolean>, 
 				.filter((err: APIError) => VALIDATION_TYPES.includes(err?.extensions?.code))
 				.map((err: APIError) => err.extensions);
 
-			const existingFields = new Set(validationErrors.value.map((e: any) => e.field));
-
-			validationErrors.value = [
-				...validationErrors.value,
-				...serverValidationErrors.filter((e: any) => !existingFields.has(e.field)),
-			];
+			validationErrors.value = serverValidationErrors;
 
 			const otherErrors = error.response.data.errors.filter(
 				(err: APIError) => !VALIDATION_TYPES.includes(err?.extensions?.code),
@@ -234,8 +229,6 @@ export function useVersions(collection: Ref<string>, isSingleton: Ref<boolean>, 
 		opts?: { patchRevision?: boolean },
 	) {
 		if (!currentVersion.value || !primaryKey.value) return;
-
-		validationErrors.value = [];
 
 		try {
 			let versionId: PrimaryKey;
