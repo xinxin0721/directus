@@ -9,7 +9,7 @@ import { validateAccess } from '../permissions/modules/validate-access/validate-
 import { createDefaultAccountability } from '../permissions/utils/create-default-accountability.js';
 import type { FieldNode, FunctionFieldNode, NestedCollectionNode } from '../types/ast.js';
 import { getService } from '../utils/get-service.js';
-import { createErrorTracker, getHeadingsForCsvExport, ImportService } from './import-export.js';
+import { createErrorTracker, formatImportErrors, getHeadingsForCsvExport, ImportService } from './import-export.js';
 import { NotificationsService } from './notifications.js';
 
 const cache: { importCount?: number } = {};
@@ -502,8 +502,10 @@ describe('createErrorTracker', () => {
 		expect(tracker.hasGenericError()).toBe(true);
 
 		const errors: any[] = tracker.buildFinalErrors();
-		expect(errors).toHaveLength(1);
+		expect(errors).toHaveLength(2);
 		expect(errors[0]).toBe(nonFieldError);
+		expect(errors[1].code).toBe('FAILED_VALIDATION');
+		expect(errors[1].extensions.field).toBe('email');
 	});
 
 	test('separates errors with different invalid values', () => {
@@ -694,6 +696,78 @@ describe('createErrorTracker', () => {
 		expect(errors[0].extensions.rows).toHaveLength(1);
 		expect(errors[0].extensions.rows[0].type).toBe('lines');
 		expect(errors[0].extensions.rows[0].rows).toEqual([1, 2, 3]);
+	});
+});
+
+describe('formatImportErrors', () => {
+	test('formats error array with field and range rows', () => {
+		const errors = [
+			{
+				message: 'Validation failed for field "email"',
+				extensions: {
+					field: 'email',
+					rows: [{ type: 'range', start: 1, end: 10 }],
+				},
+			},
+		];
+
+		const result = formatImportErrors(errors);
+		expect(result).toContain('Field "email"');
+		expect(result).toContain('rows: 1-10');
+	});
+
+	test('formats error array with lines-type rows', () => {
+		const errors = [
+			{
+				message: "Value can't be null",
+				extensions: {
+					field: 'name',
+					rows: [{ type: 'lines', rows: [3, 7, 15] }],
+				},
+			},
+		];
+
+		const result = formatImportErrors(errors);
+		expect(result).toContain('rows: 3, 7, 15');
+	});
+
+	test('formats single error object with message', () => {
+		const error = new Error('Something failed');
+		expect(formatImportErrors(error)).toBe('Something failed');
+	});
+
+	test('handles error without field', () => {
+		const errors = [{ message: 'Generic error', extensions: {} }];
+		const result = formatImportErrors(errors);
+		expect(result).toBe('Generic error');
+	});
+
+	test('handles empty array', () => {
+		expect(formatImportErrors([])).toBe('');
+	});
+
+	test('handles null and undefined', () => {
+		expect(formatImportErrors(null)).toBe('');
+		expect(formatImportErrors(undefined)).toBe('');
+	});
+
+	test('formats multiple errors on separate lines', () => {
+		const errors = [
+			{
+				message: "Value can't be null",
+				extensions: { field: 'email', rows: [{ type: 'lines', rows: [1, 2] }] },
+			},
+			{
+				message: 'Invalid value',
+				extensions: { field: 'status', rows: [{ type: 'range', start: 5, end: 10 }] },
+			},
+		];
+
+		const result = formatImportErrors(errors);
+		const lines = result.split('\n');
+		expect(lines).toHaveLength(2);
+		expect(lines[0]).toContain('Field "email"');
+		expect(lines[1]).toContain('Field "status"');
 	});
 });
 
@@ -898,13 +972,17 @@ describe('ImportService', () => {
 				resolve();
 			});
 
+			vi.mocked(getService).mockReturnValue({
+				upsertOne: vi.fn().mockResolvedValue({ id: 1 }),
+			} as any);
+
 			const stream = new PassThrough();
 
-			stream.push('test');
+			stream.push('id\n1');
 
 			const promise = service.import('test_collection', 'text/csv', stream, { background: true });
 
-			stream.end('finish');
+			stream.end();
 
 			await expect(promise).resolves.toBeUndefined();
 
@@ -939,7 +1017,7 @@ describe('ImportService', () => {
 			});
 
 			service.importCSV = async () => {
-				throw new Error();
+				throw new Error('Something went wrong');
 			};
 
 			const stream = new PassThrough();
@@ -955,7 +1033,7 @@ describe('ImportService', () => {
 			await notifyPromise;
 
 			expect(NotificationsService.prototype.createOne).toHaveBeenLastCalledWith({
-				message: `Hello Unknown User,\n\nYour import in test_collection has failed.\n\n\n`,
+				message: `Hello Unknown User,\n\nYour import in test_collection has failed.\n\nSomething went wrong\n`,
 				recipient: 'fake-user',
 				sender: 'fake-user',
 				subject: 'Your import has failed',
@@ -1124,7 +1202,7 @@ describe('ImportService', () => {
 			expect(mockUpsertOne).toHaveBeenCalledTimes(1);
 		});
 
-		test('handles empty CSV file', async () => {
+		test('rejects empty CSV file with InvalidPayloadError', async () => {
 			const mockUpsertOne = vi.fn();
 
 			vi.mocked(getService).mockReturnValue({
@@ -1134,7 +1212,9 @@ describe('ImportService', () => {
 			const csvData = 'id,name\n';
 			const stream = Readable.from([csvData]);
 
-			await service.importCSV('test_collection', stream);
+			await expect(service.importCSV('test_collection', stream)).rejects.toMatchObject({
+				code: 'INVALID_PAYLOAD',
+			});
 
 			expect(mockUpsertOne).not.toHaveBeenCalled();
 		});
@@ -1269,7 +1349,7 @@ describe('ImportService', () => {
 			});
 		});
 
-		test('handles empty JSON array', async () => {
+		test('rejects empty JSON array with InvalidPayloadError', async () => {
 			const mockUpsertOne = vi.fn();
 
 			vi.mocked(getService).mockReturnValue({
@@ -1279,7 +1359,9 @@ describe('ImportService', () => {
 			const jsonData = JSON.stringify([]);
 			const stream = Readable.from([jsonData]);
 
-			await service.importJSON('test_collection', stream);
+			await expect(service.importJSON('test_collection', stream)).rejects.toMatchObject({
+				code: 'INVALID_PAYLOAD',
+			});
 
 			expect(mockUpsertOne).not.toHaveBeenCalled();
 		});

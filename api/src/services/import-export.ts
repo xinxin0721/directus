@@ -156,11 +156,13 @@ export function createErrorTracker() {
 	}
 
 	function buildFinalErrors() {
+		const result: any[] = [];
+
 		if (genericError) {
-			return [genericError];
+			result.push(genericError);
 		}
 
-		return Array.from(fieldErrors.entries()).flatMap(([code, fieldMap]) =>
+		const fieldErrorResults = Array.from(fieldErrors.entries()).flatMap(([code, fieldMap]) =>
 			Array.from(fieldMap.entries()).map(([compositeKey, errorData]) => {
 				const parts = compositeKey.split('|');
 				const field = parts[0];
@@ -188,6 +190,9 @@ export function createErrorTracker() {
 				});
 			}),
 		);
+
+		result.push(...fieldErrorResults);
+		return result;
 	}
 
 	return {
@@ -198,6 +203,53 @@ export function createErrorTracker() {
 		shouldStop: () => isLimitReached || hasGenericError(),
 		hasGenericError,
 	};
+}
+
+export function formatImportErrors(error: unknown): string {
+	if (Array.isArray(error)) {
+		if (error.length === 0) return '';
+
+		const lines: string[] = [];
+
+		for (const err of error) {
+			const field = err?.extensions?.field;
+			const message = err?.message ?? 'Unknown error';
+			const rows = err?.extensions?.rows;
+
+			let line = '';
+
+			if (field) {
+				line = `Field "${field}": ${message}`;
+			} else {
+				line = message;
+			}
+
+			if (rows && Array.isArray(rows) && rows.length > 0) {
+				const rowText = rows
+					.map((r: any) => {
+						if (r.type === 'range') return `${r.start}-${r.end}`;
+						if (r.type === 'lines') return r.rows.join(', ');
+						return '';
+					})
+					.filter(Boolean)
+					.join(', ');
+
+				if (rowText) {
+					line += ` (rows: ${rowText})`;
+				}
+			}
+
+			lines.push(line);
+		}
+
+		return lines.join('\n');
+	}
+
+	if (error && typeof error === 'object' && 'message' in error) {
+		return (error as any).message;
+	}
+
+	return String(error ?? '');
 }
 
 const store = useStore<{ importCount: number | undefined }>(String(env['IMPORT_EXPORT_NAMESPACE']), {
@@ -322,10 +374,9 @@ export class ImportService {
 				.catch(async (error) => {
 					logger.error(error, `Background import to ${collection} failed`);
 
-					await notify(
-						'Your import has failed',
-						`Your import in ${collection} has failed.\n\n${(error as any).message ?? ''}`,
-					);
+					const errorDetails = formatImportErrors(error);
+
+					await notify('Your import has failed', `Your import in ${collection} has failed.\n\n${errorDetails}`);
 				})
 				.finally(async () => await decrementImportCount());
 		} else {
@@ -414,8 +465,9 @@ export class ImportService {
 					});
 
 					extractJSON.on('end', () => {
-						// In case of empty JSON file
-						if (!saveQueue.started) return resolve();
+						if (!saveQueue.started) {
+							return reject(new InvalidPayloadError({ reason: 'File contains no importable data' }));
+						}
 
 						saveQueue.drain(() => {
 							if (errorTracker.hasErrors()) {
@@ -435,7 +487,14 @@ export class ImportService {
 					timeout = setTimeout(() => {
 						saveQueue.kill();
 						destroyPipedStream(extractJSON, stream);
-						reject(new TimeoutError({ category: 'Import', duration }));
+
+						const timeoutError = new TimeoutError({ category: 'Import', duration });
+
+						if (errorTracker.hasErrors()) {
+							reject([timeoutError, ...errorTracker.buildFinalErrors()]);
+						} else {
+							reject(timeoutError);
+						}
 					}, duration);
 				});
 			} catch (error) {
@@ -581,11 +640,10 @@ export class ImportService {
 									reject(new InvalidPayloadError({ reason: error.message }));
 								})
 								.on('end', () => {
-									// In case of empty CSV file
 									if (!saveQueue.started) {
 										cleanup(false);
 
-										return resolve();
+										return reject(new InvalidPayloadError({ reason: 'File contains no importable data' }));
 									}
 
 									saveQueue.drain(() => {
@@ -611,7 +669,14 @@ export class ImportService {
 					timeout = setTimeout(() => {
 						saveQueue.kill();
 						destroyPipedStream(fileWriteStream, stream);
-						reject(new TimeoutError({ category: 'Import', duration }));
+
+						const timeoutError = new TimeoutError({ category: 'Import', duration });
+
+						if (errorTracker.hasErrors()) {
+							reject([timeoutError, ...errorTracker.buildFinalErrors()]);
+						} else {
+							reject(timeoutError);
+						}
 					}, duration);
 
 					stream

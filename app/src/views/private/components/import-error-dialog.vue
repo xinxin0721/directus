@@ -62,8 +62,8 @@ const formattedErrors = computed(() => {
 		...otherErrors.value.map((err) => ({ ...err, message: t(`errors.${err.code}`, err) })),
 	].map((err) => ({
 		...err,
-		formattedRows: formatRows((err as any as ValidationErrorWithRows).rows),
-		rowCount: (err as any as ValidationErrorWithRows).rows.length,
+		formattedRows: formatRows((err as any as ValidationErrorWithRows).rows ?? []),
+		rowCount: (err as any as ValidationErrorWithRows).rows?.length ?? 0,
 	}));
 });
 

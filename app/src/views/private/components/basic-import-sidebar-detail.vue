@@ -91,9 +91,8 @@ function useUpload() {
 			});
 		} catch (error: any) {
 			const errors = error?.response?.data?.errors;
-			const code = errors?.[0]?.extensions?.code;
 
-			if (code === 'FAILED_VALIDATION' && Array.isArray(errors)) {
+			if (Array.isArray(errors) && errors.some((err: any) => err?.extensions?.rows)) {
 				errorDialogRows.value = errors;
 				errorDialogActive.value = true;
 			} else {
