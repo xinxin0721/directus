@@ -93,13 +93,15 @@ export function useVersions(collection: Ref<string>, isSingleton: Ref<boolean>, 
 		{ immediate: true },
 	);
 
-	watch(currentVersion, (newCurrentVersion) => {
+	watch(currentVersion, (newCurrentVersion, oldCurrentVersion) => {
 		queryVersion.value = newCurrentVersion?.key ?? null;
 
 		queryVersionId.value =
 			newCurrentVersion && isNewItem.value && newCurrentVersion.id !== '+' ? newCurrentVersion.id : null;
 
-		validationErrors.value = [];
+		if (newCurrentVersion?.key !== oldCurrentVersion?.key) {
+			validationErrors.value = [];
+		}
 	});
 
 	watch(
@@ -250,6 +252,11 @@ export function useVersions(collection: Ref<string>, isSingleton: Ref<boolean>, 
 				});
 
 				versionId = version.id;
+
+				// Update in place so downstream watchers see matching ids and take
+				// the Object.assign branch instead of replacing currentVersion,
+				// which would needlessly clear edits and validation errors.
+				Object.assign(currentVersion.value, { id: versionId, item: version.item, hash: version.hash });
 			} else {
 				versionId = currentVersion.value.id;
 			}

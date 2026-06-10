@@ -407,10 +407,18 @@ const disabledOptions = computed(() => {
 
 const currentVersionId = computed(() => currentVersion.value?.id ?? null);
 
-watch(currentVersionId, async () => {
+watch(currentVersionId, async (newId, oldId) => {
 	resetOpenRevision();
-	const autoSwitchPendingEdits = applyAutoSwitchPendingEdits();
-	edits.value = autoSwitchPendingEdits ?? {};
+
+	// When a version goes from '+' (unsaved shell) to a real id, that is
+	// the first persist — not a version switch — so keep current edits.
+	const isVersionCreation = oldId === '+' && newId !== null && newId !== '+';
+
+	if (!isVersionCreation) {
+		const autoSwitchPendingEdits = applyAutoSwitchPendingEdits();
+		edits.value = autoSwitchPendingEdits ?? {};
+	}
+
 	await refreshLivePreview();
 });
 
@@ -845,6 +853,12 @@ function usePublishActions() {
 
 			finalizePublishedItem();
 		} catch (error) {
+			if (error && typeof error === 'object' && 'versionDrift' in error) {
+				pendingOverwriteHash.value = (error as unknown as { mainHash: string }).mainHash;
+				confirmOverwriteActive.value = true;
+				return;
+			}
+
 			handleVersionGone(error);
 		} finally {
 			comparisonModalActive.value = false;
@@ -889,6 +903,7 @@ function usePublishActions() {
 
 		const version = currentVersion.value as ContentVersionWithType;
 		const mainHash = pendingOverwriteHash.value;
+		let retryDrift = false;
 
 		try {
 			const newItemKey = await publishVersion(version.id, { mainHash });
@@ -898,10 +913,18 @@ function usePublishActions() {
 
 			finalizePublishedItem();
 		} catch (error) {
+			if (error && typeof error === 'object' && 'versionDrift' in error) {
+				pendingOverwriteHash.value = (error as unknown as { mainHash: string }).mainHash;
+				retryDrift = true;
+				return;
+			}
+
 			handleVersionGone(error);
 		} finally {
-			confirmOverwriteActive.value = false;
-			pendingOverwriteHash.value = null;
+			if (!retryDrift) {
+				confirmOverwriteActive.value = false;
+				pendingOverwriteHash.value = null;
+			}
 		}
 	}
 
