@@ -85,6 +85,7 @@ async function save() {
 		await fieldDetail.save();
 	} catch (error) {
 		unexpectedError(error);
+		fieldDetail.$reset();
 		return;
 	}
 

@@ -257,26 +257,53 @@ export const useFieldDetailStore = defineStore({
 			const fieldsStore = useFieldsStore();
 			const relationsStore = useRelationsStore();
 
+			type CreatedResource =
+				| { type: 'field'; collection: string; field: string }
+				| { type: 'collection'; collection: string }
+				| { type: 'relation'; collection: string; field: string };
+
+			const createdResources: CreatedResource[] = [];
+
 			this.saving = true;
 
 			try {
 				if (Object.keys(this.fieldUpdates).length > 0) {
+					const isNewField = this.editing === '+';
 					await fieldsStore.upsertField(this.collection, this.editing, this.fieldUpdates);
+
+					if (isNewField) {
+						createdResources.push({ type: 'field', collection: this.collection, field: this.field.field });
+					}
 				}
 
 				for (const collection of Object.values(this.collections)) {
 					if (!collection || !collection.collection) continue;
-					await collectionsStore.upsertCollection(collection?.collection, collection);
+					const isNewCollection = !collectionsStore.getCollection(collection.collection);
+					await collectionsStore.upsertCollection(collection.collection, collection);
+
+					if (isNewCollection) {
+						createdResources.push({ type: 'collection', collection: collection.collection });
+					}
 				}
 
 				for (const field of Object.values(this.fields)) {
 					if (!field || !field.collection || !field.field) continue;
+					const isNewField = !fieldsStore.getField(field.collection, field.field);
 					await fieldsStore.upsertField(field.collection, field.field, field);
+
+					if (isNewField) {
+						createdResources.push({ type: 'field', collection: field.collection, field: field.field });
+					}
 				}
 
 				for (const relation of Object.values(this.relations)) {
 					if (!relation || !relation.collection || !relation.field) continue;
+					const existingRelation = relationsStore.getRelationForField(relation.collection, relation.field);
 					await relationsStore.upsertRelation(relation.collection, relation.field, relation);
+
+					if (!existingRelation) {
+						createdResources.push({ type: 'relation', collection: relation.collection, field: relation.field });
+					}
 				}
 
 				for (const collection of Object.keys(this.items)) {
@@ -286,8 +313,44 @@ export const useFieldDetailStore = defineStore({
 				await fieldsStore.hydrate({ skipTranslation: true });
 				this.saving = false;
 			} catch (error) {
+				// Rollback any resources that were successfully created, in reverse order
+				await this.rollback(createdResources);
 				this.saving = false;
 				throw error;
+			}
+		},
+		async rollback(createdResources: { type: 'field' | 'collection' | 'relation'; collection: string; field?: string }[]) {
+			for (const resource of [...createdResources].reverse()) {
+				try {
+					switch (resource.type) {
+						case 'relation':
+							await api.delete(`/relations/${resource.collection}/${resource.field}`);
+							break;
+						case 'field':
+							await api.delete(`/fields/${resource.collection}/${resource.field}`);
+							break;
+						case 'collection':
+							await api.delete(`/collections/${resource.collection}`);
+							break;
+					}
+				} catch {
+					// Silently ignore rollback failures to avoid masking the original error
+				}
+			}
+
+			// Re-sync all stores with server state
+			try {
+				const fieldsStore = useFieldsStore();
+				const relationsStore = useRelationsStore();
+				const collectionsStore = useCollectionsStore();
+
+				await Promise.all([
+					fieldsStore.hydrate({ skipTranslation: true }),
+					relationsStore.hydrate(),
+					collectionsStore.hydrate(),
+				]);
+			} catch {
+				// Silently ignore hydrate failures — user can refresh the page
 			}
 		},
 	},
