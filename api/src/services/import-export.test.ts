@@ -9,7 +9,7 @@ import { validateAccess } from '../permissions/modules/validate-access/validate-
 import { createDefaultAccountability } from '../permissions/utils/create-default-accountability.js';
 import type { FieldNode, FunctionFieldNode, NestedCollectionNode } from '../types/ast.js';
 import { getService } from '../utils/get-service.js';
-import { createErrorTracker, getHeadingsForCsvExport, ImportService } from './import-export.js';
+import { createErrorTracker, ExportService, getHeadingsForCsvExport, ImportService } from './import-export.js';
 import { NotificationsService } from './notifications.js';
 
 const cache: { importCount?: number } = {};
@@ -342,6 +342,121 @@ test('Get the headings for CSV export from the field node tree', () => {
 	];
 
 	expect(res).toEqual(expectedHeadlinesForCsvExport);
+});
+
+test('getHeadingsForCsvExport handles M2O node with empty children', () => {
+	const parsedFields: (NestedCollectionNode | FieldNode | FunctionFieldNode)[] = [
+		{ type: 'field', name: 'id', fieldKey: 'id', whenCase: [], alias: false },
+		{
+			type: 'm2o',
+			name: 'authors',
+			fieldKey: 'author',
+			parentKey: 'id',
+			relatedKey: 'id',
+			relation: {
+				collection: 'articles',
+				field: 'author',
+				related_collection: 'authors',
+				schema: null,
+				meta: null,
+			} as any,
+			query: {},
+			children: [],
+			cases: [],
+			whenCase: [],
+		},
+	];
+
+	expect(getHeadingsForCsvExport(parsedFields)).toEqual(['id', 'author']);
+});
+
+test('getHeadingsForCsvExport handles nested M2O with empty children', () => {
+	const parsedFields: (NestedCollectionNode | FieldNode | FunctionFieldNode)[] = [
+		{
+			type: 'm2o',
+			name: 'authors',
+			fieldKey: 'author',
+			parentKey: 'id',
+			relatedKey: 'id',
+			relation: {
+				collection: 'articles',
+				field: 'author',
+				related_collection: 'authors',
+				schema: null,
+				meta: null,
+			} as any,
+			query: {},
+			children: [
+				{ type: 'field', name: 'name', fieldKey: 'name', whenCase: [], alias: false },
+				{
+					type: 'm2o',
+					name: 'addresses',
+					fieldKey: 'address',
+					parentKey: 'id',
+					relatedKey: 'id',
+					relation: {
+						collection: 'authors',
+						field: 'address',
+						related_collection: 'addresses',
+						schema: null,
+						meta: null,
+					} as any,
+					query: {},
+					children: [],
+					cases: [],
+					whenCase: [],
+				},
+			],
+			cases: [],
+			whenCase: [],
+		},
+	];
+
+	expect(getHeadingsForCsvExport(parsedFields)).toEqual(['author.name', 'author.address']);
+});
+
+test('getHeadingsForCsvExport returns empty array for undefined nodes', () => {
+	expect(getHeadingsForCsvExport(undefined)).toEqual([]);
+});
+
+test('getHeadingsForCsvExport returns empty array for empty array nodes', () => {
+	expect(getHeadingsForCsvExport([])).toEqual([]);
+});
+
+describe('ExportService.transform CSV', () => {
+	test('with explicit fields produces stable column order', () => {
+		const service = new ExportService({ schema: {} as any });
+
+		const data = [{ id: 1, title: 'Hello', author: { name: 'John', email: 'john@test.com' } }];
+
+		const result = service.transform(data, 'csv', {
+			fields: ['id', 'author.name', 'author.email', 'title'],
+		});
+
+		const lines = result.split('\n');
+		expect(lines[0]).toBe('"id","author.name","author.email","title"');
+	});
+
+	test('with explicit fields includes empty columns for missing data', () => {
+		const service = new ExportService({ schema: {} as any });
+		const data = [{ id: 1, title: 'Hello' }]; // no author
+		const result = service.transform(data, 'csv', { fields: ['id', 'author.name', 'title'] });
+		const lines = result.split('\n');
+		expect(lines[0]).toBe('"id","author.name","title"');
+	});
+
+	test('without fields auto-detects from data', () => {
+		const service = new ExportService({ schema: {} as any });
+		const data = [{ id: 1, title: 'Hello' }];
+		const result = service.transform(data, 'csv');
+		const lines = result.split('\n');
+		expect(lines[0]).toBe('"id","title"');
+	});
+
+	test('returns empty string for empty data', () => {
+		const service = new ExportService({ schema: {} as any });
+		expect(service.transform([], 'csv')).toBe('');
+	});
 });
 
 describe('createErrorTracker', () => {

@@ -914,10 +914,21 @@ export function getHeadingsForCsvExport(
 			case 'a2o':
 				fieldNames.push(prefix ? `${prefix}.${node.fieldKey}` : node.fieldKey);
 				break;
-			case 'm2o':
-				fieldNames = fieldNames.concat(
-					getHeadingsForCsvExport(node.children, prefix ? `${prefix}.${node.fieldKey}` : node.fieldKey),
-				);
+			case 'm2o': {
+				const m2oPrefix = prefix ? `${prefix}.${node.fieldKey}` : node.fieldKey;
+				const childHeadings = getHeadingsForCsvExport(node.children, m2oPrefix);
+
+				if (childHeadings.length > 0) {
+					fieldNames = fieldNames.concat(childHeadings);
+				} else {
+					// M2O with no children (null relation, permission-filtered, or no sub-fields):
+					// emit the field key itself as a single column.
+					// The data will contain the raw foreign key value (e.g., author: 42).
+					fieldNames.push(m2oPrefix);
+				}
+
+				break;
+			}
 		}
 	});
 

@@ -1,5 +1,6 @@
 import type { Query } from '../../../index.js';
 import type { DirectusFile } from '../../../schema/file.js';
+import { formatFields } from '../../../utils/format-fields.js';
 import type { RestCommand } from '../../types.js';
 
 export type FileFormat = 'csv' | 'csv_utf8' | 'json' | 'xml' | 'yaml';
@@ -15,8 +16,16 @@ export const utilsExport =
 		query: TQuery,
 		file: Partial<DirectusFile<Schema>>,
 	): RestCommand<void, Schema> =>
-	() => ({
-		method: 'POST',
-		path: `/utils/export/${collection as string}`,
-		body: JSON.stringify({ format, query, file }),
-	});
+	() => {
+		const serializedQuery: Record<string, any> = { ...query };
+
+		if (Array.isArray(serializedQuery['fields'])) {
+			serializedQuery['fields'] = formatFields(serializedQuery['fields'] as (string | Record<string, any>)[]);
+		}
+
+		return {
+			method: 'POST',
+			path: `/utils/export/${collection as string}`,
+			body: JSON.stringify({ format, query: serializedQuery, file }),
+		};
+	};

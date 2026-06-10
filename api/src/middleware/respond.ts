@@ -7,6 +7,7 @@ import getDatabase from '../database/index.js';
 import { useLogger } from '../logger/index.js';
 import { ExportService } from '../services/import-export.js';
 import asyncHandler from '../utils/async-handler.js';
+import { computeInlineCsvHeadings } from '../utils/compute-csv-headings.js';
 import { getCacheControlHeader } from '../utils/get-cache-headers.js';
 import { getCacheKey } from '../utils/get-cache-key.js';
 import { getMilliseconds } from '../utils/get-milliseconds.js';
@@ -86,6 +87,14 @@ export const respond: RequestHandler = asyncHandler(async (req, res) => {
 
 		filename += ' ' + getDateTimeFormatted();
 
+		// Compute explicit CSV headings for stable column order and null-relation handling.
+		// For non-CSV formats this is a no-op (csvFields stays null).
+		let csvFields: string[] | null = null;
+
+		if (req.sanitizedQuery.export.startsWith('csv')) {
+			csvFields = computeInlineCsvHeadings(req.sanitizedQuery.fields ?? [], res.locals['payload']?.data ?? []);
+		}
+
 		if (req.sanitizedQuery.export === 'json') {
 			res.attachment(`${filename}.json`);
 			res.set('Content-Type', 'application/json');
@@ -101,13 +110,15 @@ export const respond: RequestHandler = asyncHandler(async (req, res) => {
 		if (req.sanitizedQuery.export === 'csv') {
 			res.attachment(`${filename}.csv`);
 			res.set('Content-Type', 'text/csv');
-			return res.status(200).send(exportService.transform(res.locals['payload']?.data, 'csv'));
+			return res.status(200).send(exportService.transform(res.locals['payload']?.data, 'csv', { fields: csvFields }));
 		}
 
 		if (req.sanitizedQuery.export === 'csv_utf8') {
 			res.attachment(`${filename}.csv`);
 			res.set('Content-Type', 'text/csv; charset=utf-8');
-			return res.status(200).send(exportService.transform(res.locals['payload']?.data, 'csv_utf8'));
+			return res
+				.status(200)
+				.send(exportService.transform(res.locals['payload']?.data, 'csv_utf8', { fields: csvFields }));
 		}
 
 		if (req.sanitizedQuery.export === 'yaml') {
