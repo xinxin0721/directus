@@ -231,6 +231,19 @@ export class Messenger {
 		};
 	}
 
+	updateAccountability(refreshedUsers: Map<string, { roles: string[]; admin: boolean; app: boolean }>) {
+		for (const client of Object.values(this.clients)) {
+			const userId = client.accountability?.user;
+
+			if (userId && refreshedUsers.has(userId)) {
+				const newAccess = refreshedUsers.get(userId)!;
+				client.accountability!.roles = newAccess.roles;
+				client.accountability!.admin = newAccess.admin;
+				client.accountability!.app = newAccess.app;
+			}
+		}
+	}
+
 	sendRoom(room: string, message: Omit<RoomMessage, 'type' | 'room'>) {
 		this.messenger.publish(COLLAB_BUS, { type: 'room', room, ...message });
 	}

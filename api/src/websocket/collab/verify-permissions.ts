@@ -31,10 +31,13 @@ export async function verifyPermissions(
 
 	if (!schema.collections[collection]) return [];
 
-	if (accountability.admin) return ['*'];
-
 	const cached = permissionCache.get(accountability, collection, String(item), action);
 	if (cached !== undefined) return cached;
+
+	if (accountability.admin) {
+		permissionCache.set(accountability, collection, String(item), action, ['*'], []);
+		return ['*'];
+	}
 
 	// Prevent caching stale permissions if invalidation occurs during async steps
 	const startInvalidationCount = permissionCache.getInvalidationCount();

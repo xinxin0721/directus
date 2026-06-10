@@ -650,6 +650,46 @@ export class Room {
 		return true;
 	}
 
+	async updateClientAccountability(userId: string, newAccess: { roles: string[]; admin: boolean; app: boolean }) {
+		await this.store(async (store) => {
+			const clients = await store.get('clients');
+			let changed = false;
+
+			for (const client of clients) {
+				if (client.accountability?.user === userId) {
+					client.accountability.roles = newAccess.roles;
+					client.accountability.admin = newAccess.admin;
+					client.accountability.app = newAccess.app;
+					changed = true;
+				}
+			}
+
+			if (changed) {
+				await store.set('clients', clients);
+			}
+		});
+	}
+
+	async forceUnfocusClient(clientUid: ClientID) {
+		const result = await this.store(async (store) => {
+			const focuses = await store.get('focuses');
+			const field = focuses[clientUid];
+			if (!field) return null;
+
+			delete focuses[clientUid];
+			await store.set('focuses', focuses);
+			return field;
+		});
+
+		if (result) {
+			await this.sendAll({
+				action: ACTION.SERVER.FOCUS,
+				connection: clientUid,
+				field: null,
+			});
+		}
+	}
+
 	async sendAll(message: BaseServerMessage) {
 		for (const client of await this.getClients()) {
 			this.send(client.uid, message);

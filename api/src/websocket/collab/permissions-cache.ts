@@ -2,7 +2,9 @@ import { useEnv } from '@directus/env';
 import type { Accountability } from '@directus/types';
 import { LRUMapWithDelete } from 'mnemonist';
 import { useBus } from '../../bus/index.js';
-import { IRRELEVANT_COLLECTIONS } from './constants.js';
+import getDatabase from '../../database/index.js';
+import { useLogger } from '../../logger/index.js';
+import { IRRELEVANT_COLLECTIONS, PERMISSION_COLLECTIONS } from './constants.js';
 
 const env = useEnv();
 
@@ -37,40 +39,39 @@ export class PermissionCache {
 	}
 
 	/**
-	 * Clears entire cache for system collections, or performs granular invalidation for user data.
+	 * Clears entire cache for broad system collections, performs granular invalidation for
+	 * directus_permissions and user data collections.
 	 */
-	private handleInvalidation(event: any) {
+	private async handleInvalidation(event: any) {
 		const { collection, keys, key } = event;
 		const items = keys || (key ? [key] : []);
-		const affectedKeys = new Set<CacheKey>();
-
-		// System Invalidation (Roles, Permissions, Policies, Schema)
-		if (
-			[
-				'directus_roles',
-				'directus_permissions',
-				'directus_policies',
-				'directus_access',
-				'directus_fields',
-				'directus_relations',
-				'directus_collections',
-			].includes(collection)
-		) {
-			this.clear();
-			return;
-		}
 
 		// Skip known high-traffic collections
 		if (IRRELEVANT_COLLECTIONS.includes(collection)) {
 			return;
 		}
 
+		// --- System collection: directus_permissions — granular by affected collection ---
+		if (collection === 'directus_permissions') {
+			await this.handlePermissionsInvalidation(items);
+			return;
+		}
+
+		// --- Other permission-related system collections — full clear ---
+		if (PERMISSION_COLLECTIONS.includes(collection)) {
+			this.clear();
+			return;
+		}
+
+		// --- User data collections: existing tag-based granular invalidation ---
 		this.invalidationCount++;
 
 		// Prevent overflow issues in long-running processes
 		if (this.invalidationCount >= Number.MAX_SAFE_INTEGER) {
 			this.invalidationCount = 1;
 		}
+
+		const affectedKeys = new Set<CacheKey>();
 
 		// Skip if no keys are watching
 		if (
@@ -114,6 +115,61 @@ export class PermissionCache {
 
 		for (const k of affectedKeys) {
 			this.invalidateKey(k);
+		}
+	}
+
+	/**
+	 * Granular invalidation for directus_permissions changes.
+	 * Queries the database to find which collections are affected, then only invalidates
+	 * cache entries tagged with those collections.
+	 */
+	private async handlePermissionsInvalidation(permissionKeys: (string | number)[]) {
+		if (permissionKeys.length === 0) {
+			this.clear();
+			return;
+		}
+
+		try {
+			const knex = getDatabase();
+
+			const affectedCollections: string[] = await knex('directus_permissions')
+				.whereIn('id', permissionKeys)
+				.distinct('collection')
+				.pluck('collection');
+
+			if (affectedCollections.length === 0) {
+				// Permission records were deleted — keys no longer exist in DB
+				this.clear();
+				return;
+			}
+
+			// Only increment here — clear() paths already increment via clear()
+			this.invalidationCount++;
+
+			if (this.invalidationCount >= Number.MAX_SAFE_INTEGER) {
+				this.invalidationCount = 1;
+			}
+
+			const affectedCacheKeys = new Set<CacheKey>();
+
+			for (const col of affectedCollections) {
+				const tag = `collection:${col}`;
+
+				if (this.tags.has(tag)) {
+					for (const k of this.tags.get(tag)!) affectedCacheKeys.add(k);
+				}
+			}
+
+			for (const k of affectedCacheKeys) {
+				this.invalidateKey(k);
+			}
+		} catch (err) {
+			useLogger().warn(
+				err,
+				'[Collab] Failed to query affected collections for permission invalidation, falling back to full clear',
+			);
+
+			this.clear();
 		}
 	}
 
@@ -186,6 +242,10 @@ export class PermissionCache {
 				this.addTag(key, `collection-dependency:${dependencyCollection}`);
 			}
 		}
+
+		// Tag by user for user-scoped invalidation
+		const user = accountability.user || 'public';
+		this.addTag(key, `user:${user}`);
 	}
 
 	/**
@@ -249,6 +309,26 @@ export class PermissionCache {
 		action: string,
 	): CacheKey {
 		return `${accountability.user || 'public'}:${collection}:${item || 'singleton'}:${action}`;
+	}
+
+	/**
+	 * Invalidate all cache entries associated with a specific tag.
+	 */
+	public invalidateByTag(tag: Tag) {
+		if (!this.tags.has(tag)) return;
+
+		this.invalidationCount++;
+
+		for (const k of this.tags.get(tag)!) {
+			this.invalidateKey(k);
+		}
+	}
+
+	/**
+	 * Invalidate all cache entries for a specific user.
+	 */
+	public invalidateForUser(userId: string) {
+		this.invalidateByTag(`user:${userId}`);
 	}
 
 	/**

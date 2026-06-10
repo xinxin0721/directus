@@ -1,18 +1,21 @@
 import { useEnv } from '@directus/env';
-import { ForbiddenError, InvalidPayloadError, ServiceUnavailableError } from '@directus/errors';
-import { ClientMessage, type WebSocketClient, WS_TYPE } from '@directus/types';
+import { ErrorCode, ForbiddenError, InvalidPayloadError, ServiceUnavailableError } from '@directus/errors';
+import { ACTION, ClientMessage, type WebSocketClient, WS_TYPE } from '@directus/types';
 import { toArray } from '@directus/utils';
 import { difference, intersection, isEmpty, upperFirst } from 'lodash-es';
 import getDatabase from '../../database/index.js';
 import emitter from '../../emitter.js';
 import { useLogger } from '../../logger/index.js';
+import { clearCache as clearPermissionCache } from '../../permissions/cache.js';
+import { fetchRolesTree } from '../../permissions/lib/fetch-roles-tree.js';
+import { fetchGlobalAccess } from '../../permissions/modules/fetch-global-access/fetch-global-access.js';
 import { validateItemAccess } from '../../permissions/modules/validate-access/lib/validate-item-access.js';
 import { SettingsService } from '../../services/settings.js';
 import { getSchema } from '../../utils/get-schema.js';
 import { isFieldAllowed } from '../../utils/is-field-allowed.js';
 import { type ScheduledJob, scheduleSynchronizedJob } from '../../utils/schedule.js';
 import { getMessageType } from '../utils/message.js';
-import { IRRELEVANT_COLLECTIONS } from './constants.js';
+import { IRRELEVANT_COLLECTIONS, PERMISSION_COLLECTIONS } from './constants.js';
 import { Messenger } from './messenger.js';
 import { validateChanges } from './payload-permissions.js';
 import { RoomManager } from './room.js';
@@ -30,6 +33,9 @@ const env = useEnv();
 
 const CLUSTER_CLEANUP_CRON = String(env['WEBSOCKETS_COLLAB_CLUSTER_CLEANUP_CRON']);
 const LOCAL_CLEANUP_INTERVAL = Number(env['WEBSOCKETS_COLLAB_LOCAL_CLEANUP_INTERVAL']);
+
+/** System collections whose changes require refreshing accountability (admin/app/roles) */
+const ACCOUNTABILITY_COLLECTIONS = ['directus_roles', 'directus_policies', 'directus_access'];
 
 /**
  * Handler responsible for subscriptions
@@ -124,6 +130,12 @@ export class CollabHandler {
 								useLogger().error(err, '[Collab] Collaborative editing re-initialization failed');
 							});
 
+						return;
+					}
+
+					// Permission-related system collection changes
+					if (PERMISSION_COLLECTIONS.includes(event.collection)) {
+						await this.handlePermissionChange(event);
 						return;
 					}
 
@@ -576,6 +588,135 @@ export class CollabHandler {
 			verifyPermissions(client.accountability, room.collection, room.item, 'update', { knex, schema }),
 		]);
 
+		if (read === null && update === null) return null;
+		if (read === null) return update;
+		if (update === null) return read;
+
+		if (read.includes('*') && update.includes('*')) return ['*'];
+		if (read.includes('*')) return update;
+		if (update.includes('*')) return read;
+
+		return intersection(read, update);
+	}
+
+	/**
+	 * Handle permission-related system collection changes:
+	 * clear stale caches, refresh accountability, and revalidate room clients.
+	 */
+	private async handlePermissionChange(event: any) {
+		// Clear withCache-layer permissions cache to resolve timing race with emitAction fire-and-forget
+		await clearPermissionCache();
+
+		// collab PermissionCache invalidation is already handled by PermissionCache.handleInvalidation
+		// (it subscribes to websocket.event before this handler)
+
+		// Refresh accountability only when identity/policy bindings change
+		if (ACCOUNTABILITY_COLLECTIONS.includes(event.collection)) {
+			await this.refreshClientAccountability();
+		}
+
+		// Revalidate permissions and handle revoked access
+		await this.revalidateRoomClients();
+	}
+
+	/**
+	 * Refresh accountability (roles/admin/app) for all online users across all rooms.
+	 */
+	private async refreshClientAccountability() {
+		const knex = getDatabase();
+		const refreshedUsers = new Map<string, { roles: string[]; admin: boolean; app: boolean }>();
+
+		for (const room of Object.values(this.roomManager.rooms)) {
+			const clients = await room.getClients();
+
+			for (const client of clients) {
+				const userId = client.accountability?.user;
+				if (!userId || refreshedUsers.has(userId)) continue;
+
+				try {
+					const roles = await fetchRolesTree(client.accountability.role, { knex });
+
+					const globalAccess = await fetchGlobalAccess({ user: userId, roles, ip: client.accountability.ip }, { knex });
+
+					refreshedUsers.set(userId, {
+						roles,
+						admin: globalAccess.admin,
+						app: globalAccess.app,
+					});
+				} catch (err) {
+					useLogger().error(err, `[Collab] Failed to refresh accountability for user ${userId}`);
+				}
+			}
+		}
+
+		if (refreshedUsers.size === 0) return;
+
+		// Update accountability copies in room stores
+		for (const room of Object.values(this.roomManager.rooms)) {
+			for (const [userId, newAccess] of refreshedUsers) {
+				await room.updateClientAccountability(userId, newAccess);
+			}
+		}
+
+		// Update accountability on local WebSocket client objects
+		this.messenger.updateAccountability(refreshedUsers);
+	}
+
+	/**
+	 * Revalidate permissions for all room clients after a permission change.
+	 * Evicts clients that lost access and force-unfocuses fields that are no longer allowed.
+	 */
+	private async revalidateRoomClients() {
+		const knex = getDatabase();
+		const schema = await getSchema();
+
+		for (const room of Object.values(this.roomManager.rooms)) {
+			const clients = await room.getClients();
+
+			for (const client of clients) {
+				if (!client.accountability) continue;
+
+				try {
+					const [read, update] = await Promise.all([
+						verifyPermissions(client.accountability, room.collection, room.item, 'read', { knex, schema }),
+						verifyPermissions(client.accountability, room.collection, room.item, 'update', { knex, schema }),
+					]);
+
+					// Lost all read access — evict from room
+					if (read !== null && read.length === 0) {
+						await room.leave(client.uid);
+
+						this.messenger.sendError(client.uid, {
+							type: WS_TYPE.COLLAB,
+							action: ACTION.SERVER.ERROR,
+							code: ErrorCode.Forbidden,
+							message: 'Permission to access this item has been revoked',
+						});
+
+						continue;
+					}
+
+					// Check if focused field is still allowed
+					const focus = await room.getFocusByUser(client.uid);
+
+					if (focus) {
+						const allowedFields = this.mergeFields(read, update);
+
+						if (allowedFields && !isFieldAllowed(allowedFields, focus)) {
+							await room.forceUnfocusClient(client.uid);
+						}
+					}
+				} catch (err) {
+					useLogger().error(err, `[Collab] Failed to revalidate permissions for client ${client.uid}`);
+				}
+			}
+		}
+	}
+
+	/**
+	 * Merge read and update allowed fields (intersection logic matching getAllowedFields).
+	 */
+	private mergeFields(read: string[] | null, update: string[] | null): string[] | null {
 		if (read === null && update === null) return null;
 		if (read === null) return update;
 		if (update === null) return read;
